@@ -1,0 +1,90 @@
+name: Publicar versão
+
+# Gera, testa e publica uma versão do Senha AD como GitHub Release.
+# As máquinas instaladas leem o canal:
+#   https://github.com/<conta>/<repo>/releases/latest/download/ultima.json
+#
+# Para publicar: aba Actions > "Publicar versão" > Run workflow > informe a versão (ex.: 3.14.0),
+# ou envie uma tag v3.14.0. A versão precisa ter notas em $NotasVersao (AD-SenhaMonitor.ps1).
+
+on:
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: 'Versão a publicar (ex.: 3.14.0). Precisa ter notas em $NotasVersao.'
+        required: true
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    name: Gerar, testar e publicar
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    outputs:
+      versao: ${{ steps.v.outputs.versao }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Definir versão
+        id: v
+        run: |
+          $v = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.versao }}' } else { '${{ github.ref_name }}'.TrimStart('v') }
+          $v = $v.Trim()
+          if ($v -notmatch '^\d+\.\d+(\.\d+){0,2}$') { throw "Versao invalida: '$v'" }
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
+            cmd /c "gh release view v$v --json tagName >nul 2>&1"
+            if ($LASTEXITCODE -eq 0) { throw "A versao $v ja foi publicada." }
+          }
+          "versao=$v" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Versao: $v"
+          $global:LASTEXITCODE = 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Validar código (sintaxe, C#, notas, codificação)
+        run: .\tests\Validar-Codigo.ps1 -Versao '${{ steps.v.outputs.versao }}'
+
+      - name: Gerar pacote
+        run: |
+          $v = '${{ steps.v.outputs.versao }}'
+          $canal = 'https://github.com/${{ github.repository }}/releases/latest/download/ultima.json'
+          New-Item -ItemType Directory saida -Force | Out-Null
+          .\Gerar-Pacote.ps1 -Versao $v -Canal $canal -Saida (Join-Path $PWD "saida\SenhaAD-$v.zip")
+          Get-ChildItem saida | Format-Table Name, Length
+
+      - name: Testar atualização (canal local, antes de publicar)
+        run: .\tests\Testar-Atualizacao.ps1 -Canal (Join-Path $PWD 'saida') -VersaoEsperada '${{ steps.v.outputs.versao }}' -CanalEmbutido 'https://github.com/${{ github.repository }}/releases/latest/download/ultima.json'
+
+      - name: Criar release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = '${{ steps.v.outputs.versao }}'
+          .\tests\Gerar-NotasRelease.ps1 -Versao $v
+          $ErrorActionPreference = 'Continue'
+          gh release create "v$v" "saida\SenhaAD-$v.zip" "saida\ultima.json" --title "Senha AD $v" --notes-file saida\notas.md --target "${{ github.sha }}" --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar a release.' }
+
+  testar-canal:
+    name: Testar o canal publicado (como uma máquina instalada)
+    needs: publicar
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aguardar a release ficar disponível
+        run: Start-Sleep -Seconds 20
+      - name: Atualização automática pelo canal do GitHub
+        run: .\tests\Testar-Atualizacao.ps1 -Canal 'https://github.com/${{ github.repository }}/releases/latest/download/ultima.json' -VersaoEsperada '${{ needs.publicar.outputs.versao }}' -CanalEmbutido 'https://github.com/${{ github.repository }}/releases/latest/download/ultima.json'
