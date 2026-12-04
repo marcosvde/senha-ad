@@ -37,7 +37,7 @@ try {
     $fonte = Invoke-Expression $cs.Right.Extent.Text
     Add-Type -TypeDefinition $fonte -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Core -Language CSharp
     Ok $true 'C# compila'
-    foreach ($ic in 'usuario', 'novaconta', 'dominio', 'senha', 'etiqueta', 'servidor', 'terminal', 'olho', 'olhofechado', 'monitor', 'ferramenta', 'atualizar', 'sino') {
+    foreach ($ic in 'usuario', 'novaconta', 'dominio', 'senha', 'etiqueta', 'servidor', 'terminal', 'olho', 'olhofechado', 'monitor', 'ferramenta', 'atualizar', 'sino', 'engrenagem', 'mais') {
         $bmp = [SenhaAD.Kit]::IconeCampo($ic, 32, [System.Drawing.Color]::White)
         Ok ($bmp.Width -eq 32) "ícone '$ic'"
         $bmp.Dispose()
