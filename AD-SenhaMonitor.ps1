@@ -33,14 +33,23 @@ param(
     [string]$Acao = '',
     [switch]$Silencioso,
     [switch]$Reabrir,
-    [switch]$RetomarInicio   # usado pela atualização na inicialização: depois de instalar, sobe os monitores
+    [switch]$RetomarInicio,  # usado pela atualização na inicialização: depois de instalar, sobe os monitores
+    [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.13.4'
+$VersaoApp = '3.14.0'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.14.0' = @(
+        'Novo: o programa não abre mais o cmd/runas. A senha da conta é pedida numa janela própria, conferida no AD antes de iniciar, e o monitor sobe numa sessão só de rede (o mesmo que o runas /netonly faz), sem console.',
+        'Novo: senhas guardadas no cofre são usadas para iniciar os monitores sozinhos, inclusive depois de cada atualização. Com chave mestra (Ferramentas > Proteção do cofre), ela é pedida uma única vez por sessão e desbloqueia todas as contas; no modo Windows, nem isso.',
+        'Novo: se a senha guardada não for mais aceita pelo AD (trocada por outro meio), o programa avisa e pede a atual, sem insistir com a errada (evita bloquear a conta).',
+        'Novo: faixa no rodapé do painel avisando, em tempo real, que há versão nova (o painel consulta o canal a cada 1 min), com o botão "Atualizar agora": baixa, confere e instala; o painel reabre com as novidades.',
+        'Novo: sino de notificações no topo do painel, com contador. Reúne atualizações, erros, monitores parados ou pausados, contas adicionadas, alteradas e removidas, senhas trocadas, vencimentos próximos, bloqueios e falhas de rede. Clicar num item leva à conta ou à atualização.',
+        'Melhoria: o ícone da bandeja verifica atualizações a cada 2 min por padrão (ajustável: 2 min, 15 min, 1 h, 6 h).'
+    )
     '3.13.4' = @(
         'Melhoria: redimensionar o painel ficou suave. Durante o arraste, botões, busca, tabela e rodapé acompanham a borda pelo próprio Windows. A arrumação completa (textos e colunas) acontece quando o mouse para ou ao soltar a borda.',
         'Melhoria: a janela não recria mais o contorno arredondado a cada passo do mouse (era a maior causa dos engasgos). Os cantos ficam retos só enquanto a borda é arrastada.',
@@ -325,6 +334,20 @@ namespace SenhaAD
                         g.DrawLine(p, cx, m + w * 0.02f, cx, m + w * 0.62f);
                         g.DrawLines(p, new PointF[] { new PointF(cx - w * 0.24f, m + w * 0.40f), new PointF(cx, m + w * 0.64f), new PointF(cx + w * 0.24f, m + w * 0.40f) });
                         g.DrawLines(p, new PointF[] { new PointF(m + w * 0.02f, m + w * 0.66f), new PointF(m + w * 0.02f, m + w * 0.96f), new PointF(m + w * 0.98f, m + w * 0.96f), new PointF(m + w * 0.98f, m + w * 0.66f) });
+                        break;
+                    }
+                    case "sino":
+                    {
+                        float cx = m + w / 2;
+                        using (GraphicsPath gp = new GraphicsPath())
+                        {
+                            gp.AddBezier(m + w * 0.16f, m + w * 0.74f, m + w * 0.24f, m + w * 0.60f, m + w * 0.22f, m + w * 0.12f, cx, m + w * 0.12f);
+                            gp.AddBezier(cx, m + w * 0.12f, m + w * 0.78f, m + w * 0.12f, m + w * 0.76f, m + w * 0.60f, m + w * 0.84f, m + w * 0.74f);
+                            gp.AddLine(m + w * 0.84f, m + w * 0.74f, m + w * 0.16f, m + w * 0.74f);
+                            g.DrawPath(p, gp);
+                        }
+                        g.DrawLine(p, cx, m, cx, m + w * 0.10f);
+                        g.DrawArc(p, cx - w * 0.12f, m + w * 0.76f, w * 0.24f, w * 0.20f, 0, 180);
                         break;
                     }
                     case "monitor":
@@ -644,12 +667,55 @@ namespace SenhaAD
         }
     }
 
+    // Inicia um processo com credenciais SÓ DE REDE (o mesmo que "runas /netonly"), sem console e sem admin.
+    // A senha vai direto da janela do programa para o Windows (SecureString -> memória não gerenciada, zerada em seguida).
+    public static class NetOnly
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct STARTUPINFO
+        {
+            public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool CreateProcessWithLogonW(string usuario, string dominio, IntPtr senha, int logonFlags,
+            string aplicativo, System.Text.StringBuilder linha, int criacao, IntPtr ambiente, string pasta,
+            ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+        public static int Iniciar(string usuario, string dominio, System.Security.SecureString senha, string aplicativo, string linhaComando, string pasta)
+        {
+            STARTUPINFO si = new STARTUPINFO();
+            si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+            si.dwFlags = 0x1;          // STARTF_USESHOWWINDOW
+            si.wShowWindow = 0;        // SW_HIDE
+            PROCESS_INFORMATION pi;
+            IntPtr p = IntPtr.Zero;
+            try
+            {
+                p = Marshal.SecureStringToGlobalAllocUnicode(senha);
+                // LOGON_NETCREDENTIALS_ONLY = 2; CREATE_NEW_CONSOLE (0x10, mas oculto por SW_HIDE) | CREATE_UNICODE_ENVIRONMENT (0x400)
+                bool ok = CreateProcessWithLogonW(usuario, dominio, p, 2, aplicativo, new System.Text.StringBuilder(linhaComando),
+                    0x10 | 0x400, IntPtr.Zero, pasta, ref si, out pi);
+                if (!ok) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+                return pi.dwProcessId;
+            }
+            finally { if (p != IntPtr.Zero) Marshal.ZeroFreeGlobalAllocUnicode(p); }
+        }
+    }
+
     // Botão do cabeçalho com ícone vetorial e um ponto de aviso (badge) no canto
     public class IconButton : RoundButton
     {
         public string Icone = "";
         public Color CorIcone = Color.FromArgb(225, 225, 225);
         public Color CorBadge = Color.Empty;     // vazio = sem aviso
+        public string BadgeTexto = "";           // ex.: "3" (contador do sino)
         Bitmap cache; int cacheTam = -1; Color cacheCor;
 
         protected override void OnPaint(PaintEventArgs e)
@@ -666,7 +732,21 @@ namespace SenhaAD
                 cache = Kit.IconeCampo(Icone, s, CorIcone); cacheTam = s; cacheCor = CorIcone;
             }
             g.DrawImage(cache, (Width - s) / 2, (Height - s) / 2, s, s);
-            if (CorBadge != Color.Empty)
+            if (CorBadge != Color.Empty && !string.IsNullOrEmpty(BadgeTexto))
+            {
+                using (Font fb = new Font("Segoe UI", Math.Max(6.5f, Height * 0.2f), FontStyle.Bold, GraphicsUnit.Pixel))
+                {
+                    Size ts = TextRenderer.MeasureText(BadgeTexto, fb, Size.Empty, TextFormatFlags.NoPadding);
+                    float bh = Math.Max(ts.Height + 2, Height * 0.38f), bw = Math.Max(bh, ts.Width + bh * 0.5f);
+                    RectangleF rb = new RectangleF(Width - bw - 1, 1, bw, bh);
+                    using (SolidBrush fundo = new SolidBrush(Parent != null ? Parent.BackColor : BackColor))
+                    using (GraphicsPath borda = Kit.Round(new RectangleF(rb.X - 1.5f, rb.Y - 1.5f, rb.Width + 3, rb.Height + 3), (bh + 3) / 2)) g.FillPath(fundo, borda);
+                    using (SolidBrush b = new SolidBrush(CorBadge))
+                    using (GraphicsPath gp = Kit.Round(rb, bh / 2)) g.FillPath(b, gp);
+                    TextRenderer.DrawText(g, BadgeTexto, fb, Rectangle.Round(rb), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+            }
+            else if (CorBadge != Color.Empty)
             {
                 float r = Math.Max(4f, Height * 0.13f);
                 float x = Width - r * 2 - Height * 0.12f, y = Height * 0.12f;
@@ -1692,6 +1772,7 @@ function Invoke-TrocaSenha {
             Invoke-TrocaNativa $dc $Atual $Nova
         }
         Write-Log "Troca de senha concluída no AD ($dc)."
+        Add-Notificacao 'senha' "Senha de $($Config.Usuario) alterada" "Trocada no AD ($dc)." 0 "conta:$($Config.Id)"
         return [pscustomobject]@{ Sucesso = $true; Servidor = $dc; Mensagem = 'OK' }
     } catch {
         $ex = $_.Exception
@@ -1710,7 +1791,7 @@ function Invoke-TrocaSenha {
                    switch (Get-TipoErro $ex) {
                        'Expirada'   { 'A senha já expirou: sem privilégio administrativo não é possível alterá-la por aqui. Procure o suporte de TI.' }
                        'Bloqueada'  { 'A conta está bloqueada. Procure o suporte de TI.' }
-                       'Credencial' { 'A sessão runas /netonly não está autenticada (senha do runas incorreta ou já alterada). Use "Reautenticar monitor".' }
+                       'Credencial' { 'A sessão de rede não está autenticada (senha incorreta ou já alterada). Use "Reautenticar monitor".' }
                        default      { "Falha ao alterar a senha: $($ex.Message)" }
                    }
                }
@@ -1752,16 +1833,9 @@ function Send-Sinal([string]$Id, [string]$Nome) {
     return $false
 }
 
-function Start-ViaRunas($C, [string]$AcaoInicial = '', [switch]$Esperar) {
-    if (Test-MonitorAtivo $C.Id) { if ($AcaoInicial) { [void](Send-Sinal $C.Id $AcaoInicial) }; return }
-    $extra = "-Conta $($C.Id)" + $(if ($AcaoInicial) { " -Acao $AcaoInicial" } else { '' })
-    $cmd = Get-AutoComando 'Monitor' $extra
-    $interno = ('"{0}" {1}' -f $cmd.Arquivo, $cmd.Args).Replace('"', '\"')
-    $usuarioRunas = if ($C.RunasUsuario) { $C.RunasUsuario } else { $C.Usuario }
-    $argsRunas = '/netonly /user:{0} {1}"{2}"' -f $usuarioRunas, $(if ($UsarSaveCred) { '/savecred ' } else { '' }), $interno
-    Write-Log "runas /netonly aberto para $($C.Id) (usuário $usuarioRunas)$(if ($AcaoInicial) { ", ação $AcaoInicial" })"
-    # Abre a janela do runas pedindo a senha da conta AD.
-    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\runas.exe') -ArgumentList $argsRunas -Wait:$Esperar
+function Start-ViaRunas($C, [string]$AcaoInicial = '', [switch]$Esperar, [switch]$PedirSenha) {
+    # 3.14: sem runas.exe nem console. Mantém o nome para os chamadores antigos.
+    return (Start-MonitorConta $C $AcaoInicial -PedirSenha:$PedirSenha)
 }
 
 function Get-CaminhoAtalhoInicio { Join-Path ([Environment]::GetFolderPath('Startup')) $NomeAtalhoInicio }
@@ -2909,6 +2983,7 @@ function Update-LayoutMini {
     foreach ($coluna in $h.Grade.Columns) { $quer[$coluna.Name] = ($coluna.Name -in @('Usuario', 'Validade')) -or ($coluna.Name -eq 'Senha' -and $h.ColunasUsuario['Senha'] -ne $false) }
     Set-ColunasCabem $h.Grade ($h.Caixa.Width - $h.Caixa.Padding.Horizontal) $quer @('Senha')
     $h.Vazio.Visible = $false
+    if ($h.FaixaAtu) { $h.FaixaAtu.Visible = $false }
 }
 
 function Get-TamanhoMini {
@@ -3022,7 +3097,7 @@ function Rename-Conta([string]$IdAntigo, [string]$NovoUsuario, [string]$NovoDomi
     Remove-Conta $IdAntigo
     Write-Log "Conta editada: $IdAntigo -> $novoId"
     $msg = "Conta atualizada: $NovoUsuario ($NovoDominio)."
-    if ($ativo) { Start-ViaRunas (Get-Conta $novoId); $msg += ' O monitor foi reiniciado: digite a senha na janela do runas.' }
+    if ($ativo) { Start-ViaRunas (Get-Conta $novoId); $msg += ' O monitor foi reiniciado.' }
     return @{ Ok = $true; Msg = $msg; NovoId = $novoId }
 }
 
@@ -3217,7 +3292,7 @@ function Show-CadastroConta([string]$Id = '') {
     $tgMon.Height = D 26; $tgMon.BackColor = $f.BackColor
     $tgMon.Checked = $true
     $tgMon.Visible = -not $conta
-    $tgNota = New-Rotulo 'Ao salvar, abre a janela do runas para você digitar a senha da conta.' 0 0 (D 200) 8.5 'Regular' $Cor.Suave
+    $tgNota = New-Rotulo 'Ao salvar, usa a senha do cofre ou pede a senha numa janela do programa (sem cmd).' 0 0 (D 200) 8.5 'Regular' $Cor.Suave
     $tgNota.Visible = -not $conta
     $corpo.Controls.AddRange(@($tgMon, $tgNota))
 
@@ -3455,13 +3530,15 @@ function Save-CadastroConta {
     $c.Etiqueta = $Etiqueta
     Save-Conta $c
     Write-Log $(if ($nova) { "Conta cadastrada: $id" } else { "Conta editada: $id" })
+    if ($nova) { Add-Notificacao 'adicao' "Conta adicionada: $Usuario" "$Usuario ($Dominio)" 0 "conta:$id" }
+    else { Add-Notificacao 'edicao' "Conta alterada: $Usuario" "$Usuario ($Dominio)" 1 "conta:$id" }
     if ($Senha) {
         if (Unlock-Cofre 'guardar a senha') {
             try { Save-SenhaConta $id $Senha; $msgs += 'Senha guardada (criptografada).'; Write-Log "Senha guardada no cofre: $id" }
             catch { Write-Log ('Falha ao guardar senha: ' + (Format-ErroLog $_)) 'ERRO'; $msgs += 'A senha não pôde ser guardada (veja o log).' }
         } else { $msgs += 'Cofre bloqueado: a senha não foi guardada.' }
     }
-    $txt = if ($nova) { "Conta $Usuario ($Dominio) cadastrada." + $(if ($Monitorar) { ' Digite a senha na janela do runas para começar.' } else { ' Ligue "Monitorar" quando quiser acompanhá-la.' }) }
+    $txt = if ($nova) { "Conta $Usuario ($Dominio) cadastrada." + $(if ($Monitorar) { ' O monitor começa assim que a senha for conferida.' } else { ' Ligue "Monitorar" quando quiser acompanhá-la.' }) }
            elseif (-not $msgs.Count) { "Conta $Usuario ($Dominio) atualizada." } else { '' }
     return @{ Ok = $true; Id = $id; Msg = (($txt, ($msgs -join ' ')) -join ' ').Trim(); Iniciar = ($nova -and [bool]$Monitorar) }
 }
@@ -3509,7 +3586,8 @@ function Set-AncorasHub {
     $topoLarg = [System.Windows.Forms.AnchorStyles]'Top, Left, Right'
     $tudo = [System.Windows.Forms.AnchorStyles]'Top, Bottom, Left, Right'
     $baixoLarg = [System.Windows.Forms.AnchorStyles]'Bottom, Left, Right'
-    foreach ($c in @($h.BotoesJanela) + @($h.NovaConta, $h.Engrenagem, $h.Atualizar, $h.Ferramentas, $h.Busca, $h.Filtro)) { if ($c) { $c.Anchor = $topoDir } }
+    foreach ($c in @($h.BotoesJanela) + @($h.NovaConta, $h.Engrenagem, $h.Atualizar, $h.Sino, $h.Ferramentas, $h.Busca, $h.Filtro)) { if ($c) { $c.Anchor = $topoDir } }
+    if ($h.FaixaAtu) { $h.FaixaAtu.Anchor = [System.Windows.Forms.AnchorStyles]'Bottom, Left, Right' }
     foreach ($c in @($h.Titulo, $h.Sub, $h.Mensagem)) { if ($c) { $c.Anchor = $topoLarg } }
     if ($h.Caixa) { $h.Caixa.Anchor = $tudo }
     foreach ($c in @($h.Legenda, $h.Versao)) { if ($c) { $c.Anchor = $baixoLarg } }
@@ -3566,7 +3644,7 @@ function Update-LayoutHub {
         $h.Maximizar.Text = if ($f.Maximizada) { $h.GlifoRestaurar } else { $h.GlifoMaximizar }
         if ($W -lt (D 660)) { $h.NovaConta.Text = '+'; $h.NovaConta.Width = D 38 } else { $h.NovaConta.Text = '+  Nova conta'; $h.NovaConta.Width = D 136 }
         $x = $bx - (D 10)
-        foreach ($b in @($h.Ferramentas, $h.Atualizar, $h.Engrenagem, $h.NovaConta)) { $x -= $b.Width; $b.Location = & $ponto $x ($P - (D 6)); $x -= D 8 }
+        foreach ($b in @($h.Ferramentas, $h.Sino, $h.Atualizar, $h.Engrenagem, $h.NovaConta)) { $x -= $b.Width; $b.Location = & $ponto $x ($P - (D 6)); $x -= D 8 }
         $h.Icone.Size = New-Object System.Drawing.Size((D 30), (D 30))
         $h.Icone.Location = & $ponto $P ($P - (D 2))
         $h.Titulo.Location = & $ponto ($P + (D 42)) ($P + (D 2))
@@ -3615,6 +3693,22 @@ function Update-LayoutHub {
         Set-TextoRotulo $h.Versao $h.VersaoTexto $Larg
         $yb = $AltCli - $P - $h.Versao.Height
         $h.Versao.Location = & $ponto $P $yb
+        $h.FaixaAtu.Visible = [bool]$h.FaixaVisivel
+        if ($h.FaixaVisivel) {
+            $hf = D 44
+            $yb -= (D 8) + $hf
+            $h.FaixaAtu.Location = & $ponto $P $yb
+            $h.FaixaAtu.Size = New-Object System.Drawing.Size($Larg, $hf)
+            $h.FaixaIcone.Location = & $ponto (D 12) (($hf - $h.FaixaIcone.Height) / 2)
+            $h.FaixaBotao.Width = $(if ($Larg -lt (D 520)) { D 112 } else { D 140 })
+            $h.FaixaBotao.Text = $(if ($Larg -lt (D 520)) { 'Atualizar' } else { 'Atualizar agora' })
+            $h.FaixaBotao.Location = & $ponto ($Larg - (D 8) - $h.FaixaBotao.Width) (($hf - $h.FaixaBotao.Height) / 2)
+            $h.FaixaLink.Visible = ($Larg -ge (D 600))
+            $xl = $h.FaixaBotao.Left - (D 12)
+            if ($h.FaixaLink.Visible) { $xl -= $h.FaixaLink.PreferredWidth; $h.FaixaLink.Location = & $ponto $xl (($hf - $h.FaixaLink.PreferredHeight) / 2); $xl -= D 12 }
+            $h.FaixaTexto.Location = & $ponto (D 40) 0
+            $h.FaixaTexto.Size = New-Object System.Drawing.Size([int][math]::Max((D 40), $xl - (D 40)), $hf)
+        }
         $h.Legenda.Visible = -not $compacto
         if ($h.Legenda.Visible) {
             Set-TextoRotulo $h.Legenda $h.LegendaTexto $Larg
@@ -3672,6 +3766,12 @@ function Write-Log([string]$Mensagem, [string]$Nivel = 'INFO') {
             $mx.Dispose()
         }
     } catch { }
+    if ($Nivel -eq 'ERRO' -and (Get-Command Add-Notificacao -ErrorAction SilentlyContinue)) {
+        # todo erro registrado também aparece no sino (o texto completo fica no log)
+        $curto = ($Mensagem -split ' \| tipos:')[0]
+        if ($curto.Length -gt 220) { $curto = $curto.Substring(0, 217) + '...' }
+        try { Add-Notificacao 'erro' 'Erro no Senha AD' $curto 3 'logs' } catch { }
+    }
 }
 
 function Format-ErroLog($Registro) {
@@ -4339,7 +4439,8 @@ function Complete-InstalacaoRsat {
     if (-not $and -or -not $and.Fim -or $script:RsatInst.Avisado) { return }
     $script:RsatInst.Avisado = $true
     Write-Log "RSAT: instalação terminou com código $($and.Codigo): $($and.Linha)" $(if ($and.Codigo -eq 0) { 'INFO' } else { 'AVISO' })
-    if ($and.Codigo -eq 0) { [void](Import-ModuloAD) }
+    if ($and.Codigo -eq 0) { [void](Import-ModuloAD); Add-Notificacao 'info' 'RSAT instalado' 'O acesso ao AD passa a usar Get-ADUser / Set-ADAccountPassword.' 0 }
+    else { Add-Notificacao 'erro' 'RSAT não instalado' $and.Linha 3 }
     $t = Get-TextoResultadoRsat ([int]$and.Codigo) $and.Linha
     if ($script:Hub) { Set-MensagemHub $t[1] $(if ($and.Codigo -eq 0) { $Cor.Ok } else { $Cor.Alerta }) }
     return $t
@@ -4457,6 +4558,431 @@ function Show-InstalarRsat([switch]$Automatico) {
 }
 #endregion
 
+#region ============================ Notificações (sino) ============================
+<#
+  Central de notificações compartilhada por painel, bandeja e monitores (todos rodam com o mesmo usuário do Windows):
+  %LOCALAPPDATA%\SenhaAD\notificacoes.json, protegido por um mutex. Guarda as 150 mais recentes.
+  Tipos: atualizacao, erro, aviso, parada, monitor, adicao, exclusao, edicao, senha, info.
+  Nível: 0 = ok, 1 = info, 2 = atenção, 3 = erro/urgente.
+#>
+$ArqNotificacoes = Join-Path $env:LOCALAPPDATA 'SenhaAD\notificacoes.json'
+
+function Use-MutexNotificacoes([scriptblock]$Bloco) {
+    $mx = New-Object System.Threading.Mutex($false, 'Local\SenhaAD-Notificacoes')
+    $tem = $false
+    try {
+        try { $tem = $mx.WaitOne(3000) } catch [System.Threading.AbandonedMutexException] { $tem = $true }
+        & $Bloco
+    } finally { if ($tem) { try { $mx.ReleaseMutex() } catch { } }; $mx.Dispose() }
+}
+
+function Read-ArquivoNotificacoes {
+    if (-not (Test-Path -LiteralPath $ArqNotificacoes)) { return @() }
+    try {
+        $txt = [IO.File]::ReadAllText($ArqNotificacoes, [Text.Encoding]::UTF8)
+        if (-not $txt.Trim()) { return @() }
+        $o = ConvertFrom-Json -InputObject $txt
+        foreach ($i in $o) { $i }   # PowerShell 5.1 devolve o array inteiro como um item: enumera aqui
+    } catch { return @() }
+}
+
+function Write-ArquivoNotificacoes($Lista) {
+    $dir = Split-Path $ArqNotificacoes -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory $dir -Force | Out-Null }
+    $json = if (@($Lista).Count) { ConvertTo-Json -InputObject @($Lista) -Depth 3 } else { '[]' }
+    $tmp = "$ArqNotificacoes.tmp"
+    [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding $false))
+    Move-Item -LiteralPath $tmp -Destination $ArqNotificacoes -Force
+}
+
+function Add-Notificacao([string]$Tipo, [string]$Titulo, [string]$Texto = '', [int]$Nivel = 1, [string]$Acao = '') {
+    if ($script:GravandoNotificacao) { return }
+    $script:GravandoNotificacao = $true
+    try {
+        Use-MutexNotificacoes {
+            $lista = [System.Collections.ArrayList]@(Read-ArquivoNotificacoes)
+            $agora = Get-Date
+            # repetição recente e ainda não lida: só atualiza a hora (evita encher o sino com o mesmo erro)
+            $igual = $lista | Where-Object { -not $_.Lida -and $_.Titulo -eq $Titulo -and $_.Texto -eq $Texto } | Select-Object -First 1
+            if ($igual) {
+                $igual.Data = $agora.ToString('o'); $igual.Vezes = [int]$igual.Vezes + 1
+                $lista.Remove($igual); $lista.Insert(0, $igual)
+            } else {
+                $n = [pscustomobject]@{ Id = [guid]::NewGuid().ToString('N').Substring(0, 10); Data = $agora.ToString('o'); Tipo = $Tipo
+                                        Nivel = $Nivel; Titulo = $Titulo; Texto = $Texto; Acao = $Acao; Lida = $false; Vezes = 1 }
+                $lista.Insert(0, $n)
+            }
+            while ($lista.Count -gt 150) { $lista.RemoveAt($lista.Count - 1) }
+            Write-ArquivoNotificacoes $lista
+        }
+    } catch { } finally { $script:GravandoNotificacao = $false }
+}
+
+function Get-Notificacoes { @(Read-ArquivoNotificacoes) }
+
+function Set-NotificacoesLidas {
+    Use-MutexNotificacoes {
+        $lista = @(Read-ArquivoNotificacoes)
+        foreach ($n in $lista) { $n.Lida = $true }
+        Write-ArquivoNotificacoes $lista
+    }
+}
+
+function Clear-Notificacoes { Use-MutexNotificacoes { Write-ArquivoNotificacoes @() } }
+
+function Get-TempoRelativo([string]$Data) {
+    try { $d = [datetime]$Data } catch { return '' }
+    $s = ((Get-Date) - $d).TotalSeconds
+    if ($s -lt 60) { return 'agora' }
+    if ($s -lt 3600) { return "há $([int]($s / 60)) min" }
+    if ($s -lt 86400) { return "há $([int]($s / 3600)) h" }
+    if ($s -lt 172800) { return "ontem, $($d.ToString('HH:mm'))" }
+    return $d.ToString('dd/MM HH:mm')
+}
+
+function Update-SinoHub {
+    # contador do sino: relê o arquivo só quando ele muda
+    $h = $script:Hub
+    if (-not $h -or -not $h.Sino) { return }
+    $t = [datetime]::MinValue
+    if (Test-Path -LiteralPath $ArqNotificacoes) { $t = (Get-Item -LiteralPath $ArqNotificacoes).LastWriteTimeUtc }
+    if ($h.SinoLido -eq $t) { return }
+    $h.SinoLido = $t
+    $lista = Get-Notificacoes
+    $nao = @($lista | Where-Object { -not $_.Lida })
+    $max = ($nao | Measure-Object -Property Nivel -Maximum).Maximum
+    $h.Sino.BadgeTexto = $(if ($nao.Count -gt 9) { '9+' } elseif ($nao.Count) { [string]$nao.Count } else { '' })
+    $h.Sino.CorBadge = $(if (-not $nao.Count) { [System.Drawing.Color]::Empty } elseif ($max -ge 3) { [SenhaAD.Kit]::NivelCor(3) } elseif ($max -ge 2) { [SenhaAD.Kit]::NivelCor(2) } else { [SenhaAD.Kit]::NivelCor(1) })
+    $h.Sino.Invalidate()
+    $h.Dicas.SetToolTip($h.Sino, $(if ($nao.Count) { "$($nao.Count) notificação(ões) nova(s)" } else { 'Notificações' }))
+}
+
+function Show-CentralNotificacoes {
+    <# Painel do sino: lista as notificações (mais novas primeiro); abre = marca como lidas. #>
+    $h = $script:Hub
+    if ($h.PainelSino -and -not $h.PainelSino.IsDisposed) { $h.PainelSino.Close(); return }
+    if ($h.SinoFechadoEm -and ((Get-Date) - $h.SinoFechadoEm).TotalMilliseconds -lt 350) { return }   # o clique no sino que fechou o painel não reabre
+    $lista = @(Get-Notificacoes)
+    $W = D 400; $P = D 16
+    $f = New-Object SenhaAD.DarkForm
+    $f.Radius = D 12; $f.Width = $W; $f.ShowInTaskbar = $false; $f.TopMost = $h.Form.TopMost
+    $f.StartPosition = 'Manual'
+    $tit = New-Rotulo 'Notificações' $P (D 14) (D 200) 11.5 'Bold' $Cor.Titulo
+    $f.Controls.Add($tit)
+    $novoLink = {
+        param($Texto, $X)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $Texto; $l.AutoSize = $true; $l.ForeColor = $Cor.Suave; $l.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $l.Font = New-Object System.Drawing.Font('Segoe UI', 8.75)
+        $l.add_MouseEnter({ $this.ForeColor = [System.Drawing.Color]::White }); $l.add_MouseLeave({ $this.ForeColor = $Cor.Suave })
+        $f.Controls.Add($l); $l
+    }
+    $lLimpar = & $novoLink 'Limpar tudo'
+    $lLimpar.Location = New-Object System.Drawing.Point(($W - $P - $lLimpar.PreferredWidth), (D 18))
+    $lLimpar.add_Click({ Clear-Notificacoes; $script:Hub.PainelSino.Close(); Update-SinoHub })
+
+    $corpo = New-Object System.Windows.Forms.Panel
+    $corpo.AutoScroll = $true; $corpo.BackColor = $f.BackColor
+    [SenhaAD.Kit]::DuploBuffer($corpo)
+    $corpo.Location = New-Object System.Drawing.Point(0, ($tit.Bottom + (D 10)))
+    $f.Controls.Add($corpo)
+    $larg = $W - 2 * $P - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+    $y = 0
+    if (-not $lista.Count) {
+        $v = New-Rotulo 'Nada por aqui. Atualizações, erros, monitores parados, contas adicionadas ou removidas aparecem neste sino.' $P (D 6) $larg 9.25 'Regular' $Cor.Suave
+        $corpo.Controls.Add($v); $y = $v.Bottom + (D 12)
+    }
+    foreach ($n in @($lista | Select-Object -First 60)) {
+        $linha = New-Object SenhaAD.RoundPanel
+        $linha.Radius = D 8; $linha.BackColor = $f.BackColor
+        $linha.Fill = $(if ($n.Lida) { [System.Drawing.Color]::FromArgb(48, 48, 48) } else { [System.Drawing.Color]::FromArgb(58, 58, 62) })
+        $ic = New-Object System.Windows.Forms.PictureBox
+        $ic.Size = New-Object System.Drawing.Size((D 20), (D 20)); $ic.Location = New-Object System.Drawing.Point((D 10), (D 10))
+        $ic.SizeMode = 'Zoom'; $ic.BackColor = $linha.Fill
+        $ic.Image = [SenhaAD.Kit]::Simbolo([int]$n.Nivel, (D 20))
+        $tx = $larg - (D 44)
+        $t1 = New-Rotulo ([string]$n.Titulo + $(if ([int]$n.Vezes -gt 1) { "  (×$($n.Vezes))" } else { '' })) (D 38) (D 8) $tx 9.5 'Bold' $Cor.Titulo
+        $t1.BackColor = $linha.Fill
+        $yy = $t1.Bottom
+        $t2 = $null
+        if ($n.Texto) { $t2 = New-Rotulo ([string]$n.Texto) (D 38) ($yy + (D 2)) $tx 9 'Regular' $Cor.Texto; $t2.BackColor = $linha.Fill; $yy = $t2.Bottom }
+        $t3 = New-Rotulo (Get-TempoRelativo $n.Data) (D 38) ($yy + (D 2)) $tx 8.25 'Regular' $Cor.Suave
+        $t3.BackColor = $linha.Fill
+        $linha.Controls.AddRange(@($ic, $t1, $t3)); if ($t2) { $linha.Controls.Add($t2) }
+        if (-not $n.Lida) {
+            $pt = New-Object System.Windows.Forms.Panel
+            $pt.Size = New-Object System.Drawing.Size((D 6), (D 6)); $pt.BackColor = [SenhaAD.Kit]::NivelCor(1)
+            $pt.Location = New-Object System.Drawing.Point(($larg - (D 12)), (D 14))
+            $linha.Controls.Add($pt)
+        }
+        $linha.Location = New-Object System.Drawing.Point($P, $y)
+        $linha.Size = New-Object System.Drawing.Size($larg, ($t3.Bottom + (D 8)))
+        if ($n.Acao) {
+            foreach ($ctl in @($linha) + @($linha.Controls)) {
+                $ctl.Cursor = [System.Windows.Forms.Cursors]::Hand; $ctl.Tag = [string]$n.Acao
+                $ctl.add_Click({ $a = [string]$this.Tag; $script:Hub.PainelSino.Close(); Invoke-AcaoNotificacao $a })
+            }
+        }
+        $corpo.Controls.Add($linha)
+        $y = $linha.Bottom + (D 6)
+    }
+    $a = [System.Windows.Forms.Screen]::FromControl($h.Form).WorkingArea
+    $altCorpo = [int][math]::Min($y + (D 6), [math]::Min((D 460), $a.Height - (D 160)))
+    $corpo.Size = New-Object System.Drawing.Size($W, $altCorpo)
+    $f.Height = $corpo.Bottom + (D 10)
+    # abre embaixo do sino, sem sair da tela
+    $b = $h.Sino
+    $pt0 = $b.PointToScreen((New-Object System.Drawing.Point(0, ($b.Height + (D 6)))))
+    $x0 = [math]::Max($a.Left + (D 8), [math]::Min($pt0.X + $b.Width - $W, $a.Right - $W - (D 8)))
+    $y0 = [math]::Min($pt0.Y, $a.Bottom - $f.Height - (D 8))
+    $f.Location = New-Object System.Drawing.Point($x0, $y0)
+    $f.add_Deactivate({ $this.Close() })
+    $f.add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $this.Close() } })
+    $f.add_FormClosed({ $script:Hub.PainelSino = $null; $script:Hub.SinoFechadoEm = Get-Date; $this.Dispose() })
+    $h.PainelSino = $f
+    $f.Show($h.Form)
+    $f.Activate()
+    if (@($lista | Where-Object { -not $_.Lida }).Count) { Set-NotificacoesLidas; Update-SinoHub }
+}
+
+function Invoke-AcaoNotificacao([string]$Acao) {
+    $partes = $Acao -split ':', 2
+    switch ($partes[0]) {
+        'atualizar' { Show-MenuAtualizar }
+        'novidades' { Show-Novidades }
+        'conta' {
+            $g = $script:Hub.Grade
+            foreach ($r in $g.Rows) { if ($r.Tag -eq $partes[1]) { $g.ClearSelection(); $r.Selected = $true; $g.CurrentCell = $r.Cells['Usuario'] } }
+        }
+        'logs' { if (Test-Path $DirLogs) { Start-Process explorer.exe $DirLogs } }
+    }
+}
+#endregion
+
+#region ============================ Entrada nativa (sem cmd/runas) ============================
+$ScriptValidarCredencial = {
+    # roda num runspace: confirma usuário/senha no AD com um bind LDAP assinado/selado (não abre console)
+    param([string]$Servidor, [string]$Dominio, [string]$Usuario, [string]$Senha)
+    Add-Type -AssemblyName System.DirectoryServices
+    $auth = [System.DirectoryServices.AuthenticationTypes]::Secure -bor [System.DirectoryServices.AuthenticationTypes]::Sealing -bor [System.DirectoryServices.AuthenticationTypes]::Signing
+    # UMA tentativa só (cada senha errada conta para o bloqueio da conta no AD)
+    $nomes = if ($Usuario -match '[\\@]' -or -not $Dominio) { @($Usuario) } else { @("$Dominio\$Usuario") }
+    $ultimo = $null
+    foreach ($nome in $nomes) {
+        try {
+            $e = New-Object System.DirectoryServices.DirectoryEntry("LDAP://$Servidor", $nome, $Senha, $auth)
+            $null = $e.NativeObject
+            $e.Dispose()
+            return @{ Estado = 'Ok' }
+        } catch {
+            $base = $_.Exception.GetBaseException()
+            $hr = '{0:X8}' -f $base.HResult
+            $ultimo = @{ Estado = $(if ($hr -in '8007203A', '8007054B', '80005000', '8007200E') { 'SemRede' } else { 'Recusada' }); Codigo = $hr; Mensagem = $base.Message }
+            if ($ultimo.Estado -eq 'SemRede') { return $ultimo }
+        }
+    }
+    return $ultimo
+}
+
+function Test-CredencialAD($C, [System.Security.SecureString]$Senha, [int]$Segundos = 20) {
+    <# Valida sem travar a janela (runspace + DoEvents). Devolve @{ Estado = Ok | Recusada | SemRede; Mensagem }. #>
+    $servidor = if ($C.Controlador) { $C.Controlador } else { $C.Dominio }
+    $usuario = if ($C.RunasUsuario) { $C.RunasUsuario } else { $C.Usuario }
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript($ScriptValidarCredencial.ToString()).AddArgument($servidor).AddArgument($C.Dominio).AddArgument($usuario).AddArgument((New-Object System.Net.NetworkCredential('', $Senha)).Password)
+    $hd = $ps.BeginInvoke()
+    $limite = (Get-Date).AddSeconds($Segundos)
+    while (-not $hd.IsCompleted -and (Get-Date) -lt $limite) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 60 }
+    if (-not $hd.IsCompleted) { try { $ps.Stop() } catch { }; $ps.Dispose(); return @{ Estado = 'SemRede'; Mensagem = 'O AD não respondeu a tempo.' } }
+    try { $r = @($ps.EndInvoke($hd))[0] } catch { $r = @{ Estado = 'SemRede'; Mensagem = $_.Exception.Message } } finally { $ps.Dispose() }
+    if (-not $r) { $r = @{ Estado = 'SemRede'; Mensagem = 'Sem resposta.' } }
+    return $r
+}
+
+function Show-CredencialConta($C, [string]$Erro = '', [string]$Motivo = '') {
+    <#
+      Substitui a janela preta do runas: pede a senha da conta numa janela do próprio programa,
+      confere no AD e (opcional) guarda no cofre para entrar sozinho nas próximas vezes, inclusive após atualizações.
+      Devolve @{ Senha = SecureString; Guardar = bool } ou $null.
+    #>
+    $a = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
+    $W = [math]::Min((D 480), $a.Width - (D 30)); $P = D 24; $Larg = $W - 2 * $P
+    $f = New-Object SenhaAD.DarkForm
+    $f.Radius = D 16; $f.Width = $W; $f.Height = D 400; $f.TopMost = $true; $f.ShowInTaskbar = $true
+    $f.AlturaTitulo = D 70; $f.Text = "Senha AD: entrar como $($C.Usuario)"
+    $selo = New-Object SenhaAD.RoundPanel
+    $selo.Radius = D 12; $selo.Fill = [System.Drawing.Color]::FromArgb(62, 62, 62); $selo.BackColor = $f.BackColor
+    $selo.Size = New-Object System.Drawing.Size((D 44), (D 44)); $selo.Location = New-Object System.Drawing.Point($P, (D 22))
+    $icS = New-Object System.Windows.Forms.PictureBox
+    $icS.Size = New-Object System.Drawing.Size((D 24), (D 24)); $icS.Location = New-Object System.Drawing.Point((D 10), (D 10)); $icS.BackColor = $selo.Fill
+    $icS.Image = [SenhaAD.Kit]::IconeCampo('senha', (D 24), [System.Drawing.Color]::White)
+    $selo.Controls.Add($icS)
+    $xT = $P + (D 58)
+    $tit = New-Rotulo "Entrar como $($C.Usuario)" $xT (D 22) ($Larg - (D 58)) 13 'Bold' $Cor.Titulo
+    $usuarioRede = if ($C.RunasUsuario) { $C.RunasUsuario } else { $C.Usuario }
+    $sub = New-Rotulo $(if ($Motivo) { $Motivo } else { "Senha do Active Directory ($($C.Dominio)) para o monitor desta conta." }) $xT ($tit.Bottom + (D 2)) ($Larg - (D 58)) 9.25 'Regular' $Cor.Suave
+    $f.Controls.AddRange(@($selo, $tit, $sub))
+    $y = [math]::Max($selo.Bottom, $sub.Bottom) + (D 18)
+    $cS = New-CampoIcone 'Senha da conta' 'senha' $f -Senha -Dica 'senha atual do AD' -Ajuda "Usada só na rede, como o runas /netonly (usuário $usuarioRede)."
+    $y = (Set-PosCampo $cS $P $y $Larg) + (D 14)
+    $tg = New-Object SenhaAD.Toggle
+    $tg.Text = 'Guardar no cofre e entrar sozinho da próxima vez'
+    $tg.Location = New-Object System.Drawing.Point($P, $y); $tg.Size = New-Object System.Drawing.Size($Larg, (D 26)); $tg.BackColor = $f.BackColor
+    $tg.Checked = $true
+    $f.Controls.Add($tg)
+    $modo = Get-ModoCofre
+    $txtModo = switch ($modo) {
+        'Mestra' { 'Protegida pela chave mestra: ela é pedida uma vez por sessão e desbloqueia todas as contas, inclusive depois de cada atualização.' }
+        'Hello'  { 'Protegida pelo Windows Hello: uma confirmação por sessão desbloqueia todas as contas.' }
+        default  { 'Protegida pela sua conta do Windows (DPAPI): entra sozinho, sem perguntar. Para pedir uma chave mestra, use o link abaixo.' }
+    }
+    $nota = New-Rotulo $txtModo $P ($tg.Bottom + (D 4)) $Larg 8.5 'Regular' $Cor.Suave
+    $f.Controls.Add($nota)
+    $lnk = New-Object System.Windows.Forms.Label
+    $lnk.Text = $(if ($modo -eq 'Windows') { 'Proteger com chave mestra…' } else { 'Proteção do cofre…' })
+    $lnk.AutoSize = $true; $lnk.ForeColor = $Cor.Texto; $lnk.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $lnk.Font = New-Object System.Drawing.Font('Segoe UI', 8.75, [System.Drawing.FontStyle]::Underline)
+    $lnk.Location = New-Object System.Drawing.Point($P, ($nota.Bottom + (D 4)))
+    $f.Controls.Add($lnk)
+    $msg = New-Rotulo $(if ($Erro) { $Erro } else { ' ' }) $P ($lnk.Bottom + (D 12)) $Larg 9 'Regular' $Cor.Erro
+    $msg.Visible = [bool]$Erro
+    $f.Controls.Add($msg)
+    $yb = $(if ($Erro) { $msg.Bottom } else { $lnk.Bottom }) + (D 18)
+    $meia = [int](($Larg - (D 10)) / 2)
+    $bNao = New-Botao 'Cancelar' $P $yb $meia
+    $bSim = New-Botao 'Entrar' ($P + $meia + (D 10)) $yb $meia -Primario
+    $f.Controls.AddRange(@($bNao, $bSim))
+    $f.Height = $bSim.Bottom + $P
+    $script:DlgCred = @{ Form = $f; Conta = $C; Campo = $cS; Toggle = $tg; Msg = $msg; Sim = $bSim; Nao = $bNao; Larg = $Larg; P = $P; Lnk = $lnk; Resultado = $null; Confirmou = $false }
+    $mostrarMsg = {
+        param($Texto, $CorMsg)
+        $k = $script:DlgCred
+        $k.Msg.ForeColor = $CorMsg; Set-TextoRotulo $k.Msg $Texto $k.Larg; $k.Msg.Visible = $true
+        $k.Sim.Top = $k.Msg.Bottom + (D 18); $k.Nao.Top = $k.Sim.Top
+        $k.Form.Height = $k.Sim.Bottom + $k.P
+    }
+    $script:DlgCred.Mostrar = $mostrarMsg
+    $lnk.add_Click({ [void](Show-ProtecaoCofre) })
+    $bNao.add_Click({ $this.FindForm().Close() })
+    $bSim.add_Click({
+        $k = $script:DlgCred
+        $txt = $k.Campo.Caixa.Text
+        if (-not $txt) { & $k.Mostrar 'Digite a senha.' $Cor.Erro; return }
+        $seg = New-Object System.Security.SecureString
+        foreach ($ch in $txt.ToCharArray()) { $seg.AppendChar($ch) }
+        $seg.MakeReadOnly()
+        $k.Sim.Enabled = $false; $k.Nao.Enabled = $false; $k.Sim.Text = 'Conferindo no AD…'
+        & $k.Mostrar 'Conferindo a senha no Active Directory…' $Cor.Suave
+        $r = Test-CredencialAD $k.Conta $seg
+        $k.Sim.Enabled = $true; $k.Nao.Enabled = $true; $k.Sim.Text = 'Entrar'
+        switch ($r.Estado) {
+            'Ok' { }
+            'Recusada' {
+                $seg.Dispose()
+                Write-Log "Entrada nativa: o AD recusou a senha de $($k.Conta.Id) ($($r.Codigo))" 'AVISO'
+                & $k.Mostrar 'O AD recusou a senha (incorreta, expirada ou conta bloqueada). Atenção: várias tentativas erradas bloqueiam a conta.' $Cor.Erro
+                $k.Campo.Caixa.SelectAll(); $k.Campo.Caixa.Focus(); return
+            }
+            default {
+                if (-not $k.Confirmou) {
+                    $seg.Dispose()
+                    $k.Confirmou = $true; $k.Sim.Text = 'Entrar mesmo assim'
+                    & $k.Mostrar "Não consegui falar com o AD agora (VPN/rede?). A senha não pôde ser conferida; você pode entrar mesmo assim e o monitor tenta quando a rede voltar." $Cor.Alerta
+                    return
+                }
+            }
+        }
+        $k.Campo.Caixa.Text = ''
+        $k.Resultado = @{ Senha = $seg; Guardar = [bool]$k.Toggle.Checked; Texto = $txt }
+        $k.Form.Close()
+    })
+    $f.AcceptButton = $bSim
+    $f.add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $this.Close() } })
+    $f.add_Shown({ $this.Activate(); $script:DlgCred.Campo.Caixa.Focus() })
+    Set-Centro $f
+    [void]$f.ShowDialog()
+    $res = $script:DlgCred.Resultado
+    $f.Dispose(); $script:DlgCred = $null
+    return $res
+}
+
+function ConvertTo-SenhaSegura([string]$Texto) {
+    $seg = New-Object System.Security.SecureString
+    foreach ($ch in $Texto.ToCharArray()) { $seg.AppendChar($ch) }
+    $seg.MakeReadOnly()
+    return $seg
+}
+
+function Start-MonitorConta($C, [string]$AcaoInicial = '', [switch]$PedirSenha) {
+    <#
+      Inicia o monitor da conta numa sessão "só de rede" (como runas /netonly), sem console:
+        1) senha guardada no cofre (chave mestra/Windows Hello pedidos UMA vez por sessão; modo Windows: nada) -> confere no AD
+        2) senão, ou se o AD recusar, janela própria pedindo a senha (com opção de guardar).
+      Assim, depois de cada atualização os monitores voltam sozinhos.
+    #>
+    if (Test-MonitorAtivo $C.Id) { if ($AcaoInicial) { [void](Send-Sinal $C.Id $AcaoInicial) }; return $true }
+    $seg = $null; $erro = ''
+    $temGuardada = [bool]($C.SenhaCifrada -or $C.SenhaPendente)
+    if ($temGuardada -and -not $PedirSenha) {
+        try {
+            if (Unlock-Cofre "iniciar o monitor de $($C.Usuario)") {
+                $txt = Get-SenhaConta $C.Id
+                if ($txt) {
+                    $seg = ConvertTo-SenhaSegura $txt; $txt = $null
+                    $r = Test-CredencialAD $C $seg
+                    if ($r.Estado -eq 'Recusada') {
+                        Write-Log "Senha guardada de $($C.Id) recusada pelo AD: pedindo a senha" 'AVISO'
+                        Add-Notificacao 'aviso' "Senha guardada de $($C.Usuario) não foi aceita" 'O AD recusou a senha do cofre (talvez alterada por outro meio). Digite a senha atual para continuar.' 2 "conta:$($C.Id)"
+                        $seg.Dispose(); $seg = $null
+                        $erro = 'A senha guardada no cofre não foi aceita pelo AD (talvez tenha sido alterada por outro meio). Digite a senha atual.'
+                    }
+                }
+            }
+        } catch { Write-Log ('Cofre indisponível para iniciar o monitor: ' + (Format-ErroLog $_)) 'AVISO'; $seg = $null }
+    }
+    if (-not $seg) {
+        $motivo = switch ($AcaoInicial) { 'Trocar' { "Para trocar a senha, entre com a senha ATUAL de $($C.Usuario)." } 'Status' { '' } default { '' } }
+        $r = Show-CredencialConta $C $erro $motivo
+        if (-not $r) { Write-Log "Entrada de $($C.Id) cancelada pelo usuário"; return $false }
+        $seg = $r.Senha
+        if ($r.Guardar) {
+            try {
+                if (Unlock-Cofre 'guardar a senha da conta') { Save-SenhaConta $C.Id $r.Texto; Write-Log "Senha guardada no cofre: $($C.Id)" }
+            } catch { Write-Log ('Falha ao guardar a senha no cofre: ' + (Format-ErroLog $_)) 'AVISO' }
+        }
+        $r.Texto = $null
+    }
+    try {
+        $extra = "-Conta $($C.Id)" + $(if ($AcaoInicial) { " -Acao $AcaoInicial" } else { '' })
+        $cmd = Get-AutoComando 'Monitor' $extra
+        $linha = '"{0}" {1}' -f $cmd.Arquivo, $cmd.Args
+        $usuario = if ($C.RunasUsuario) { $C.RunasUsuario } else { $C.Usuario }
+        $dominio = $C.Dominio
+        if ($usuario -match '^([^\\]+)\\(.+)$') { $dominio = $Matches[1]; $usuario = $Matches[2] }
+        elseif ($usuario -match '@') { $dominio = $null }
+        $pasta = Split-Path $cmd.Arquivo -Parent
+        if ($PSCommandPath) { $pasta = Split-Path $PSCommandPath -Parent }
+        $procId = [SenhaAD.NetOnly]::Iniciar($usuario, $dominio, $seg, $cmd.Arquivo, $linha, $pasta)
+        Write-Log "Monitor de $($C.Id) iniciado sem console (sessão só de rede, PID $procId)$(if ($AcaoInicial) { ", ação $AcaoInicial" })"
+        Add-Notificacao 'monitor' "Monitor de $($C.Usuario) iniciado" "$($C.Usuario) ($($C.Dominio))" 0 "conta:$($C.Id)"
+        return $true
+    } catch {
+        $m = $_.Exception.Message
+        Write-Log ("Falha ao iniciar o monitor de $($C.Id): " + (Format-ErroLog $_)) 'ERRO'
+        [void](Show-Confirmacao 'Não foi possível iniciar o monitor' "O Windows recusou abrir a sessão de rede para $($C.Usuario): $m`r`n`r`nSe o serviço 'Logon secundário' estiver desativado, o runas também não funcionaria; peça à TI para habilitá-lo." 3 'OK' -SemCancelar)
+        return $false
+    } finally { if ($seg) { $seg.Dispose() } }
+}
+#endregion
+
+function Add-NotificacaoVersao($Manifesto) {
+    $v = [string]$Manifesto.Versao
+    $resumo = ''
+    try { $resumo = [string](@((Get-NotasManifesto $Manifesto)[$v])[0]) } catch { }
+    if ($resumo.Length -gt 160) { $resumo = $resumo.Substring(0, 157) + '...' }
+    Add-Notificacao 'atualizacao' "Nova versão $v disponível" $resumo 1 'atualizar'
+}
+
 #region ============================ Atualização automática (canal) ============================
 <#
   Canal de atualização = uma pasta (rede, OneDrive/SharePoint sincronizado) ou um endereço HTTPS com:
@@ -4471,15 +4997,15 @@ $DirAtualizacoes = Join-Path $env:LOCALAPPDATA 'SenhaAD\atualizacoes'
 $ChaveAtualizacao = Join-Path $ChaveReg 'Atualizacao'
 
 function Get-ConfigAtualizacao {
-    $c = [ordered]@{ Canal = $CanalAtualizacaoPadrao; Modo = 'Perguntar'; IntervaloHoras = 0.25; UltimaVerificacao = ''; UltimoResultado = ''
+    $c = [ordered]@{ Canal = $CanalAtualizacaoPadrao; Modo = 'Perguntar'; IntervaloHoras = 0.0333; UltimaVerificacao = ''; UltimoResultado = ''
                      VersaoPulada = ''; AdiarAte = ''; Pendente = ''; PendenteVersao = ''; VersaoCanal = ''; NotificadaVersao = ''; NotificadaEm = '' }
     if (Test-Path $ChaveAtualizacao) {
         $r = Get-ItemProperty $ChaveAtualizacao
         foreach ($k in @($c.Keys)) { if ($null -ne $r.$k -and "$($r.$k)" -ne '') { $c[$k] = $r.$k } }
         if ($null -ne $r.Canal) { $c.Canal = [string]$r.Canal }   # canal vazio gravado = desligado de propósito
     }
-    $iv = 0.25; try { $iv = [double]$c.IntervaloHoras } catch { }
-    $c.IntervaloHoras = [math]::Max(0.25, $iv)   # padrão: 15 min (consulta leve: só o ultima.json)
+    $iv = 0.0333; try { $iv = [double]$c.IntervaloHoras } catch { }
+    $c.IntervaloHoras = [math]::Max(0.0333, $iv)   # padrão: 2 min (consulta leve: só o ultima.json); painel aberto: 1 min
     if ($c.Modo -notin @('Perguntar', 'Automatico', 'Desligado')) { $c.Modo = 'Perguntar' }
     return $c
 }
@@ -4665,7 +5191,7 @@ function Show-AtualizacaoDisponivel($Manifesto, [string]$Canal, [string]$Origem 
     $painel.Padding = New-Object System.Windows.Forms.Padding((D 12), (D 10), (D 6), (D 10))
     $rt.Dock = 'Fill'; $painel.Controls.Add($rt); $f.Controls.Add($painel)
     $ativos = @(Get-MonitoresAtivos).Count
-    $avisoTxt = if ($ativos) { "Atualizar agora reinicia $ativos monitor(es): o runas vai pedir a senha de cada conta de novo. Na próxima inicialização, a atualização é aplicada antes de os monitores subirem (sem senha extra)." }
+    $avisoTxt = if ($ativos) { "Atualizar agora reinicia $ativos monitor(es). Contas com senha no cofre voltam sozinhas (a chave mestra, se houver, é pedida uma vez)." }
                 else { 'A atualização leva alguns segundos; um backup da versão atual fica guardado.' }
     $aviso = New-Rotulo $avisoTxt $P ($painel.Bottom + (D 12)) $Larg 9 'Regular' $Cor.Suave
     $estado = New-Rotulo ' ' $P ($aviso.Bottom + (D 6)) $Larg 9 'Regular' $Cor.Texto
@@ -4873,7 +5399,7 @@ function Show-ConfigAtualizacao {
     $altExp = 0   # altura fixa = a do texto mais longo, para nada pular ao trocar o modo
     foreach ($m in @('Perguntar', 'Automatico', 'Desligado')) { Set-TextoRotulo $explica (Get-TextoModoAtualizacao $m) $Larg; $altExp = [math]::Max($altExp, $explica.Height) }
     $explica.Height = $altExp; $explica.Text = Get-TextoModoAtualizacao $cfg.Modo
-    $si = & $segmentos 'Verificar a cada' @(@('0.25', '15 min'), @('1', '1 hora'), @('6', '6 horas'), @('24', '24 horas')) ([string]$cfg.IntervaloHoras) ($explica.Bottom + (D 16))
+    $si = & $segmentos 'Verificar a cada' @(@('0.0333', '2 min'), @('0.25', '15 min'), @('1', '1 hora'), @('6', '6 horas')) ([string]$cfg.IntervaloHoras) ($explica.Bottom + (D 16))
 
     $quando = if ($cfg.UltimaVerificacao) { try { ([datetime]$cfg.UltimaVerificacao).ToString('dd/MM/yyyy HH:mm') } catch { '—' } } else { 'nunca' }
     $pend = Get-AtualizacaoPendenteSegura
@@ -4946,6 +5472,69 @@ function Show-ConfigAtualizacao {
         $escolha = Show-AtualizacaoDisponivel $res.Manifesto $res.Canal 'Painel'
         if ($escolha -eq 'Agora') { Invoke-InstalarAtualizacaoAgora 'Painel' }
         elseif ($escolha -eq 'Inicializacao' -and $script:Hub) { Set-MensagemHub "Versão $($res.Manifesto.Versao) baixada: será instalada na próxima inicialização do Windows." $Cor.Ok }
+    }
+}
+
+function Start-VerificacaoFundoHub {
+    $h = $script:Hub
+    if (-not $h -or $script:BuscaAtu -or $h.FaixaBusca) { return }
+    $cfg = Get-ConfigAtualizacao
+    if (-not $cfg.Canal -or $cfg.Modo -eq 'Desligado') { return }
+    [void](Invoke-VerificacaoAtualizacao -Manual -Origem 'PainelAuto')
+    if ($script:BuscaAtu) { $h.TimerVerif.Start() }
+}
+
+function Set-FaixaAtualizacao($Manifesto) {
+    $h = $script:Hub
+    if (-not $h -or -not $h.FaixaAtu) { return }
+    if ($Manifesto) {
+        $v = [string]$Manifesto.Versao
+        $resumo = ''
+        try { $resumo = [string](@((Get-NotasManifesto $Manifesto)[$v])[0]) } catch { }
+        $resumo = ($resumo -replace '^(Novo|Correção|Melhoria|Segurança|Robustez)( \([^)]*\))?:\s*', '')
+        $h.FaixaManifesto = $Manifesto; $h.FaixaVersao = $v
+        if (-not $h.FaixaBusca) { $h.FaixaTexto.Text = "Nova versão $v disponível" + $(if ($resumo) { "  ·  $resumo" } else { '' }) }
+        $h.Dicas.SetToolTip($h.FaixaTexto, $resumo)
+        $mudou = -not $h.FaixaVisivel
+        $h.FaixaVisivel = $true
+    } else {
+        $mudou = [bool]$h.FaixaVisivel
+        $h.FaixaVisivel = $false; $h.FaixaManifesto = $null; $h.FaixaVersao = $null
+    }
+    if ($mudou -and -not $h.Mini) { Invoke-LayoutHub }
+}
+
+function Start-AtualizacaoFaixa {
+    <# "Atualizar agora" do rodapé: baixa (se preciso), confere o SHA-256 e instala; as notas aparecem ao reabrir. #>
+    $h = $script:Hub
+    $m = $h.FaixaManifesto
+    if (-not $m -or $h.FaixaBusca) { return }
+    $pend = Get-AtualizacaoPendenteSegura
+    if ($pend -and $pend.Versao -eq [string]$m.Versao) { Invoke-InstalarAtualizacaoAgora 'Painel'; return }
+    if (-not (Test-Path $DirAtualizacoes)) { New-Item -ItemType Directory $DirAtualizacoes -Force | Out-Null }
+    $h.FaixaZip = Join-Path $DirAtualizacoes ([string]$m.Pacote)
+    $h.FaixaBusca = Start-BuscaAtualizacao (Get-ConfigAtualizacao).Canal 'Pacote' ([string]$m.Pacote) $h.FaixaZip
+    $h.FaixaBotao.Enabled = $false; $h.FaixaBotao.Text = 'Baixando…'
+    $h.FaixaTexto.Text = "Baixando a versão $($m.Versao)…"
+    $h.TimerFaixa.Start()
+}
+
+function Step-AtualizacaoFaixa {
+    $h = $script:Hub
+    $r = Receive-BuscaAtualizacao $h.FaixaBusca
+    if ($null -eq $r) { $h.FaixaTexto.Text = "Baixando a versão $($h.FaixaManifesto.Versao)…  $([int]((Get-Date) - $h.FaixaBusca.Inicio).TotalSeconds) s"; return }
+    $h.TimerFaixa.Stop(); $h.FaixaBusca = $null
+    try {
+        if (-not $r.Ok) { throw $r.Erro }
+        $h.FaixaTexto.Text = 'Conferindo o pacote (SHA-256)…'; $h.FaixaTexto.Refresh()
+        [void](Save-PacoteBaixado $h.FaixaZip $h.FaixaManifesto)
+        $h.FaixaTexto.Text = "Instalando a versão $($h.FaixaManifesto.Versao)… o painel reabre sozinho com as novidades."
+        $h.FaixaTexto.Refresh()
+        Invoke-InstalarAtualizacaoAgora 'Painel'
+    } catch {
+        Write-Log ('Faixa de atualização: falha ao baixar/instalar: ' + $_.Exception.Message) 'ERRO'
+        $h.FaixaTexto.Text = "Não foi possível atualizar agora: $($_.Exception.Message)"
+        $h.FaixaBotao.Enabled = $true; $h.FaixaBotao.Text = 'Tentar de novo'
     }
 }
 
@@ -5105,6 +5694,7 @@ function Send-AvisoNovaVersao($Manifesto, [bool]$Baixando = $false) {
     $script:Tray.ShowBalloonTip(15000, "Senha AD $v disponível", $texto, 'Info')
     Set-ConfigAtualizacao @{ NotificadaVersao = $v; NotificadaEm = (Get-Date).ToString('o') }
     Write-Log "Atualização: notificação de nova versão $v exibida"
+    Add-NotificacaoVersao $Manifesto
 }
 
 function Show-AtualizacaoDaBandeja {
@@ -5211,6 +5801,7 @@ function Test-NovidadesPendentes {
         $vista = (Get-ItemProperty $k -Name UltimaVersaoVista -ErrorAction SilentlyContinue).UltimaVersaoVista
         if ($vista -eq $VersaoApp) { return $null }
         Set-ItemProperty $k -Name UltimaVersaoVista -Value $VersaoApp
+        if ($vista) { Add-Notificacao 'atualizacao' "Senha AD atualizado para $VersaoApp" 'Clique para ver as novidades desta versão.' 0 'novidades' }
         if (-not $vista) { return '3.8.0' }   # quem vem de versões sem este registro vê a partir da 3.9
         return [string]$vista
     } catch { return $null }
@@ -5487,11 +6078,15 @@ function Show-Hub {
     $bAtu = New-Object SenhaAD.IconButton
     $bAtu.Icone = 'atualizar'; $bAtu.Radius = D 8; $bAtu.Size = New-Object System.Drawing.Size((D 38), (D 34))
     $bAtu.add_Click({ Show-MenuAtualizar })
+    $bSino = New-Object SenhaAD.IconButton
+    $bSino.Icone = 'sino'; $bSino.Radius = D 8; $bSino.Size = New-Object System.Drawing.Size((D 38), (D 34))
+    $bSino.add_Click({ Show-CentralNotificacoes })
     $tip.SetToolTip($bNova, 'Cadastrar uma nova conta'); $tip.SetToolTip($bEngr, 'Notificações')
     $tip.SetToolTip($bMais, 'Ferramentas: cofre, backup, diagnóstico e novidades')
     $tip.SetToolTip($bAtu, 'Atualizações: procurar agora, instalar ou aplicar um pacote .zip')
-    $h.NovaConta = $bNova; $h.Engrenagem = $bEngr; $h.Ferramentas = $bMais; $h.Dicas = $tip; $h.Atualizar = $bAtu
-    $f.Controls.AddRange(@($ico, $tit, $bFechar, $bMax, $bMin, $bMini, $bNova, $bEngr, $bAtu, $bMais))
+    $tip.SetToolTip($bSino, 'Notificações')
+    $h.NovaConta = $bNova; $h.Engrenagem = $bEngr; $h.Ferramentas = $bMais; $h.Dicas = $tip; $h.Atualizar = $bAtu; $h.Sino = $bSino
+    $f.Controls.AddRange(@($ico, $tit, $bFechar, $bMax, $bMin, $bMini, $bNova, $bEngr, $bAtu, $bSino, $bMais))
     $h.SubTexto = 'Cadastre usuários e domínios do Active Directory e escolha quais o sistema deve verificar. Cada conta ligada em "Monitorar" abre sua própria sessão runas /netonly.'
     $sub = New-Rotulo $h.SubTexto 0 0 (D 400) 9.75 'Regular' $Cor.Texto
     $f.Controls.Add($sub)
@@ -5630,6 +6225,27 @@ function Show-Hub {
     $verLbl = New-Rotulo $h.VersaoTexto 0 0 (D 400) 8.25 'Regular' ([System.Drawing.Color]::FromArgb(110, 110, 110))
     $f.Controls.AddRange(@($leg, $verLbl))
 
+    # Faixa do rodapé: "nova versão disponível" em tempo real + Atualizar agora
+    $faixa = New-Object SenhaAD.RoundPanel
+    $faixa.Radius = D 10; $faixa.Fill = [System.Drawing.Color]::FromArgb(28, 44, 70); $faixa.Borda = [System.Drawing.Color]::FromArgb(59, 130, 246)
+    $faixa.BackColor = $f.BackColor; $faixa.Visible = $false
+    $icF = New-Object System.Windows.Forms.PictureBox
+    $icF.Size = New-Object System.Drawing.Size((D 20), (D 20)); $icF.BackColor = $faixa.Fill
+    $icF.Image = [SenhaAD.Kit]::IconeCampo('atualizar', (D 20), [System.Drawing.Color]::FromArgb(150, 190, 255))
+    $txF = New-Object System.Windows.Forms.Label
+    $txF.AutoSize = $false; $txF.AutoEllipsis = $true; $txF.TextAlign = 'MiddleLeft'; $txF.BackColor = $faixa.Fill
+    $txF.ForeColor = [System.Drawing.Color]::White; $txF.Font = New-Object System.Drawing.Font('Segoe UI', 9.25, [System.Drawing.FontStyle]::Bold)
+    $lkF = New-Object System.Windows.Forms.Label
+    $lkF.Text = 'Ver novidades'; $lkF.AutoSize = $true; $lkF.BackColor = $faixa.Fill; $lkF.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $lkF.ForeColor = [System.Drawing.Color]::FromArgb(150, 190, 255); $lkF.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Underline)
+    $btF = New-Botao 'Atualizar agora' 0 0 (D 140) -Primario
+    $btF.Height = D 30
+    $faixa.Controls.AddRange(@($icF, $txF, $lkF, $btF))
+    $f.Controls.Add($faixa)
+    $h.FaixaAtu = $faixa; $h.FaixaIcone = $icF; $h.FaixaTexto = $txF; $h.FaixaLink = $lkF; $h.FaixaBotao = $btF; $h.FaixaVisivel = $false
+    $lkF.add_Click({ $m = $script:Hub.FaixaManifesto; if ($m) { $e = Show-AtualizacaoDisponivel $m (Get-ConfigAtualizacao).Canal 'Painel'; if ($e -eq 'Agora') { Invoke-InstalarAtualizacaoAgora 'Painel' } elseif ($e -in 'Pular', 'Adiar') { Set-FaixaAtualizacao $null } } })
+    $btF.add_Click({ Start-AtualizacaoFaixa })
+
     $h.Icone = $ico; $h.Titulo = $tit; $h.BotoesJanela = @($bFechar, $bMax, $bMin, $bMini); $h.Maximizar = $bMax
     $h.BotaoMini = $bMini; $h.TituloNormal = $tit.Text; $h.MinimoNormal = $f.MinimumSize; $h.Mini = $false
     [SenhaAD.Kit]::DuploBuffer($g)
@@ -5638,7 +6254,7 @@ function Show-Hub {
     $h.Salvar = $bSalvarConta; $h.Limpar = $bLimpar; $h.Mensagem = $msg; $h.Sec2 = $sec2
     $h.Caixa = $caixa; $h.Grade = $g; $h.Vazio = $vazio; $h.Acoes = $botoesAcao; $h.Legenda = $leg; $h.Versao = $verLbl
     # controles que só existem no painel completo (somem na miniatura)
-    $h.SoNormal = @($bNova, $bEngr, $bAtu, $bMais, $pnBusca, $bFiltro, $sub, $sec1, $bSalvarConta, $bLimpar, $msg, $sec2, $leg, $verLbl) + $botoesAcao +
+    $h.SoNormal = @($bNova, $bEngr, $bAtu, $bSino, $bMais, $pnBusca, $bFiltro, $sub, $sec1, $bSalvarConta, $bLimpar, $msg, $sec2, $leg, $verLbl) + $botoesAcao +
                   @($h.Campos | ForEach-Object { $_.Rotulo; $_.Painel })
 
     # Toggle "Monitorar": liga = inicia o monitor (pede a senha no runas); desliga = para o monitor.
@@ -5759,8 +6375,8 @@ function Show-Hub {
         if (-not $c) { return }
         $c.Monitorar = [bool]$row.Cells[0].Value
         Save-Conta $c
-        if ($c.Monitorar) { Set-MensagemHub "Iniciando o monitor de $($c.Usuario): digite a senha na janela do runas." $Cor.Texto; Start-ViaRunas $c }
-        else { [void](Send-Sinal $c.Id 'Sair'); Set-MensagemHub "Monitor de $($c.Usuario) desligado." }
+        if ($c.Monitorar) { Set-MensagemHub "Iniciando o monitor de $($c.Usuario)…" $Cor.Texto; [void](Start-ViaRunas $c) }
+        else { [void](Send-Sinal $c.Id 'Sair'); Set-MensagemHub "Monitor de $($c.Usuario) desligado."; Add-Notificacao 'parada' "Monitor de $($c.Usuario) desligado" 'O monitoramento foi desligado no painel.' 2 "conta:$($c.Id)" }
         Update-TabelaHub -Forcar
     })
     $g.add_SelectionChanged({
@@ -5838,7 +6454,8 @@ function Show-Hub {
         try { if ($hh.Area) { $hh.Area.Ate = Get-Date; Update-SegurancaHub } } catch { Write-Log ('Fechamento: limpeza da área de transferência: ' + (Format-ErroLog $_)) 'AVISO' }   # não deixa senha copiada para trás
         try { Lock-Cofre 'painel fechado' } catch { Write-Log ('Fechamento: bloqueio do cofre: ' + (Format-ErroLog $_)) 'AVISO' }
         try { if ($hh.EventoSessao) { [Microsoft.Win32.SystemEvents]::remove_SessionSwitch($hh.EventoSessao) } } catch { }
-        try { foreach ($t in @($hh.TimerLayout, $hh.TimerInicio, $hh.TimerRsat, $hh.TimerVerif)) { if ($t) { $t.Stop() } } } catch { }
+        try { foreach ($t in @($hh.TimerLayout, $hh.TimerInicio, $hh.TimerRsat, $hh.TimerVerif, $hh.TimerCanal, $hh.TimerFaixa)) { if ($t) { $t.Stop() } } } catch { }
+        try { if ($hh.PainelSino -and -not $hh.PainelSino.IsDisposed) { $hh.PainelSino.Close() } } catch { }
     })
     # Win+L / troca de usuário: bloqueia o cofre na hora
     $h.EventoSessao = [Microsoft.Win32.SessionSwitchEventHandler]{
@@ -5856,6 +6473,7 @@ function Show-Hub {
         Update-TabelaHub
         $hh = $script:Hub
         $hh.TickAtu = [int]$hh.TickAtu + 1
+        Update-SinoHub   # barato: só relê o arquivo quando ele muda
         if ($hh.TickAtu % 5 -eq 1) { Update-BotaoAtualizar }   # ~15 s: estado das atualizações no ícone
     })
     $f.add_Shown({
@@ -5868,6 +6486,9 @@ function Show-Hub {
         if (-not $semContas -and $geo -and $geo.Mini) { $hh.BoundsMini = $geo.RetMini; Set-ModoMini $true }   # reabre como foi fechado
         $this.Activate()
         Update-BotaoAtualizar
+        Update-SinoHub
+        $hh.TimerCanal.Start()
+        Start-VerificacaoFundoHub   # já confere o canal ao abrir
         # fila de abertura: uma janela de cada vez, depois que o painel já apareceu
         $hh.NovidadesDesde = Test-NovidadesPendentes
         $hh.FilaInicio = New-Object System.Collections.Queue
@@ -5900,6 +6521,17 @@ function Show-Hub {
         $r = Complete-VerificacaoAtualizacao
         if ($null -eq $r) { return }
         $this.Stop()
+        if ($r.Origem -eq 'PainelAuto') {
+            # verificação de fundo (a cada 60 s com o painel aberto): só a faixa do rodapé e o sino, sem janelas
+            $cfgA = Get-ConfigAtualizacao
+            if ($r.Estado -eq 'Nova' -and [string]$r.Manifesto.Versao -ne $cfgA.VersaoPulada) {
+                $novaV = [string]$r.Manifesto.Versao
+                if ($script:Hub.FaixaVersao -ne $novaV) { Add-NotificacaoVersao $r.Manifesto; Write-Log "Painel: versão $novaV detectada no canal" }
+                Set-FaixaAtualizacao $r.Manifesto
+            } elseif ($r.Estado -eq 'EmDia') { Set-FaixaAtualizacao $null }
+            Update-BotaoAtualizar
+            return
+        }
         switch ($r.Estado) {
             'Nova' {
                 Set-MensagemHub "Versão $($r.Manifesto.Versao) disponível." $Cor.Texto
@@ -5912,6 +6544,14 @@ function Show-Hub {
         }
         Update-BotaoAtualizar
     })
+    # canal de atualização consultado a cada 60 s enquanto o painel está aberto ("tempo real")
+    $h.TimerCanal = New-Object System.Windows.Forms.Timer
+    $h.TimerCanal.Interval = 60000
+    $h.TimerCanal.add_Tick({ Start-VerificacaoFundoHub })
+    # download do "Atualizar agora" da faixa
+    $h.TimerFaixa = New-Object System.Windows.Forms.Timer
+    $h.TimerFaixa.Interval = 500
+    $h.TimerFaixa.add_Tick({ Step-AtualizacaoFaixa })
     # instalação do RSAT seguindo em segundo plano: avisa quando terminar
     $h.TimerRsat = New-Object System.Windows.Forms.Timer
     $h.TimerRsat.Interval = 3000
@@ -5949,24 +6589,25 @@ function Invoke-AcaoHub([string]$AcaoHub, [string]$Id = '') {
         'Iniciar' {
             if ($ativo) { Set-MensagemHub "O monitor de $($c.Usuario) já está em execução." ; return }
             if (-not $c.Monitorar) { $c.Monitorar = $true; Save-Conta $c }
-            Set-MensagemHub "Digite a senha de $($c.Usuario) na janela do runas." $Cor.Texto
+            Set-MensagemHub "Iniciando o monitor de $($c.Usuario)…" $Cor.Texto
             Start-ViaRunas $c
         }
         'Verificar' {
             if ($ativo) { [void](Send-Sinal $c.Id 'Status'); Set-MensagemHub "Consultando o AD para $($c.Usuario)..." $Cor.Texto }
-            else { Set-MensagemHub "Monitor parado: digite a senha de $($c.Usuario) na janela do runas." $Cor.Texto; Start-ViaRunas $c 'Status' }
+            else { Set-MensagemHub "Iniciando o monitor de $($c.Usuario) para consultar o AD…" $Cor.Texto; [void](Start-ViaRunas $c 'Status') }
         }
         'Trocar' {
             if ($ativo) { [void](Send-Sinal $c.Id 'Trocar'); Set-MensagemHub "Abrindo a troca de senha de $($c.Usuario)..." $Cor.Texto }
-            else { Set-MensagemHub "A troca usa a sessão runas: digite a senha ATUAL de $($c.Usuario) na janela do runas." $Cor.Texto; Start-ViaRunas $c 'Trocar' }
+            else { Set-MensagemHub "Abrindo a troca de senha de $($c.Usuario)…" $Cor.Texto; [void](Start-ViaRunas $c 'Trocar') }
         }
         'Parar' {
-            if ($ativo) { [void](Send-Sinal $c.Id 'Sair'); Set-MensagemHub "Monitor de $($c.Usuario) encerrado." } else { Set-MensagemHub "O monitor de $($c.Usuario) não está em execução." }
+            if ($ativo) { [void](Send-Sinal $c.Id 'Sair'); Set-MensagemHub "Monitor de $($c.Usuario) encerrado."; Add-Notificacao 'parada' "Monitor de $($c.Usuario) parado" 'Parado pelo painel.' 2 "conta:$($c.Id)" } else { Set-MensagemHub "O monitor de $($c.Usuario) não está em execução." }
         }
         'Remover' {
             if (-not (Show-Confirmacao 'Remover conta' "Remover a conta $($c.Usuario) ($($c.Dominio)) do painel? O monitor dela será encerrado." 2 'Remover')) { return }
             if ($ativo) { [void](Send-Sinal $c.Id 'Sair'); Start-Sleep -Milliseconds 1200 }
             Remove-Conta $c.Id
+            Add-Notificacao 'exclusao' "Conta removida: $($c.Usuario)" "$($c.Usuario) ($($c.Dominio)) saiu do painel." 2
             $script:Hub.Selecionado = $null
             Set-MensagemHub "Conta $($c.Usuario) removida."
         }
@@ -5993,17 +6634,19 @@ function Update-Bandeja($Info) {
 }
 
 function Show-AvisoPausado([string]$Motivo) {
+    $tituloN = switch ($Motivo) { 'Trocada' { "Monitor de $($Config.Usuario) aguardando reautenticação" } 'Expirada' { "Senha de $($Config.Usuario) expirada" } 'Bloqueada' { "Conta $($Config.Usuario) bloqueada" } default { "Monitor de $($Config.Usuario) pausado" } }
+    Add-Notificacao 'parada' $tituloN $(if ($Motivo -eq 'Credencial') { 'O AD recusou a senha da sessão. Use Reautenticar.' } else { "Motivo: $Motivo." }) $(if ($Motivo -eq 'Trocada') { 1 } else { 3 }) "conta:$($Config.Id)"
     $textos = @{
-        Credencial = "O AD recusou a senha usada no runas /netonly para $NomeConta (incorreta, ou alterada depois que o monitor iniciou). As consultas foram pausadas para não bloquear a conta."
+        Credencial = "O AD recusou a senha da sessão de rede de $NomeConta (incorreta, ou alterada depois que o monitor iniciou). As consultas foram pausadas para não bloquear a conta."
         Bloqueada  = "O AD informou que a conta $NomeConta está bloqueada. As consultas foram pausadas. Procure o suporte de TI e depois reautentique o monitor."
-        Trocada    = "A senha de $NomeConta foi alterada. O monitor ainda usa a senha antiga na sessão runas /netonly; reautentique com a nova senha para continuar acompanhando o vencimento."
+        Trocada    = "A senha de $NomeConta foi alterada. O monitor ainda usa a senha antiga na sessão de rede; clique em Reautenticar (a senha nova do cofre é usada automaticamente, se estiver guardada)."
         Expirada   = "O Active Directory informou que a senha da conta $NomeConta expirou. Sem privilégio administrativo não é possível renová-la por aqui: procure o suporte de TI."
     }
     $c = @{
         Nivel      = switch ($Motivo) { 'Trocada' { 0 } 'Expirada' { 4 } default { 5 } }
         Titulo     = switch ($Motivo) { 'Trocada' { 'Senha renovada' } 'Expirada' { 'Senha expirada' } default { 'Monitor pausado' } }
         Texto      = $textos[$Motivo]
-        Detalhes   = "Conta: $NomeConta`r`nServidor: $Alvo`r`n'Reautenticar' abre o runas: digite a senha ATUAL da conta."
+        Detalhes   = "Conta: $NomeConta`r`nServidor: $Alvo`r`n'Reautenticar' usa a senha do cofre (ou pede a senha ATUAL numa janela do programa)."
         Secundario = 'Agora não'; AcaoSec = 'Fechar'
         Primario   = 'Reautenticar'; Acao = 'Reautenticar'
     }
@@ -6038,6 +6681,7 @@ function Invoke-Ciclo {
             if ($Manual -or -not $script:AvisouRede) {
                 if ($script:Tray.Visible) { $script:Tray.ShowBalloonTip(8000, 'Senha AD', "Não foi possível consultar o AD ($Alvo) para $($Config.Usuario). Nova tentativa em 15 min.`n$detalhe", 'Warning') }
                 $script:AvisouRede = $true
+                Add-Notificacao 'aviso' "AD indisponível para $($Config.Usuario)" "Não foi possível consultar $Alvo (VPN/rede?). O monitor tenta de novo em 15 min." 2 "conta:$($Config.Id)"
             }
         }
         return
@@ -6052,6 +6696,7 @@ function Invoke-Ciclo {
     # Bloqueio ou novas tentativas com senha errada: avisa antes do vencimento (o aviso de vencimento volta no próximo ciclo)
     if ($info.Bloqueada -and -not ($antes -and $antes.Bloqueada)) {
         Write-Log 'Conta bloqueada detectada no AD' 'AVISO'
+        Add-Notificacao 'erro' "Conta $($Config.Usuario) bloqueada no AD" 'Excesso de tentativas com senha errada. Aguarde o desbloqueio ou procure a TI.' 3 "conta:$($Config.Id)"
         Show-Aviso @{ Nivel = 4; Titulo = 'Conta bloqueada no AD'; Acao = 'Fechar'; Primario = 'Entendi'; AcaoSec = 'Fechar'; Secundario = 'Fechar'
                       Texto = "A conta $NomeConta está bloqueada por excesso de tentativas com senha errada. Aguarde o desbloqueio automático ou procure o suporte de TI."
                       Detalhes = (Get-ConteudoAviso $info).Detalhes }
@@ -6059,6 +6704,7 @@ function Invoke-Ciclo {
     }
     if ($info.Tentativas -gt 0 -and $info.Tentativas -gt [int]$(if ($antes) { $antes.Tentativas } else { 0 })) {
         Write-Log "Novas tentativas com senha errada: $($info.Tentativas)" 'AVISO'
+        Add-Notificacao 'aviso' "Tentativas com senha errada: $($Config.Usuario)" "O AD registrou $($info.Tentativas) tentativa(s). Algum serviço ou celular pode estar com a senha antiga." 2 "conta:$($Config.Id)"
         $quando = if ($info.UltimaTentativa) { ", a última às $($info.UltimaTentativa.ToString('HH:mm')) de $($info.UltimaTentativa.ToString('dd/MM'))" } else { '' }
         Show-Aviso @{ Nivel = 2; Titulo = 'Tentativas com senha errada'; Acao = 'Trocar'; Primario = 'Alterar senha'; AcaoSec = 'Fechar'; Secundario = 'Entendi'
                       Texto = "O AD registrou $($info.Tentativas) tentativa(s) de login com senha errada para $NomeConta$quando. Se não foi você, algum serviço, mapeamento de rede ou celular pode estar usando a senha antiga."
@@ -6094,6 +6740,7 @@ function Invoke-Avaliacao {
 
     $c.Marco = $marco; $c.Chave = $info.Chave
     Write-Log "Aviso exibido: marco $marco ($($info.DiasRestantes) dias restantes)"
+    Add-Notificacao 'aviso' $(if ($info.Expirada) { "Senha de $($Config.Usuario) expirada" } else { "Senha de $($Config.Usuario) vence em $($info.DiasRestantes) dia(s)" }) "Vencimento: $($info.Expira.ToString('dd/MM/yyyy HH:mm'))." $(if ($info.DiasRestantes -le 3) { 3 } else { 2 }) "conta:$($Config.Id)"
     Show-Aviso $c
 }
 
@@ -6126,13 +6773,10 @@ function Invoke-FluxoConfig {
 
 function Restart-Monitor {
     Write-Log 'Reautenticação do monitor solicitada'
-    if ($UsarSaveCred) {
-        $u = if ($Config.RunasUsuario) { $Config.RunasUsuario } else { $Config.Usuario }
-        & cmdkey.exe "/delete:Domain:interactive=$u" 2>&1 | Out-Null
-    }
     $script:Tray.Visible = $false
     $script:Mutex.ReleaseMutex(); $script:Mutex.Dispose(); $script:Mutex = $null
-    $cmd = Get-AutoComando 'Iniciar' "-Conta $($Config.Id)"
+    # senha recusada: pede a senha na janela própria; senha trocada: usa a do cofre (já atualizada pela troca)
+    $cmd = Get-AutoComando 'Iniciar' ("-Conta $($Config.Id)" + $(if ($script:Pausa -eq 'Credencial') { ' -PedirSenha' } else { '' }))
     Start-Process -FilePath $cmd.Arquivo -ArgumentList $cmd.Args
     $script:Contexto.ExitThread()
 }
@@ -6544,7 +7188,7 @@ function Show-Instalador([switch]$Silencioso, [switch]$Reabrir) {
             $r = Install-SenhaAD -Origem $i.Origem -Opcoes @{ Exe = $i.Toggles[0].Checked; Inicio = $i.Toggles[1].Checked; Desktop = $i.Toggles[2].Checked }
             $i.Resultado = $r
             $txt = "Senha AD $($r.Versao) instalado com sucesso."
-            if ($r.Ativos.Count) { $txt += ' Os monitores serão reiniciados: digite a senha de cada conta na janela do runas.' }
+            if ($r.Ativos.Count) { $txt += ' Os monitores serão reiniciados: contas com senha no cofre voltam sozinhas.' }
             if ($r.Avisos.Count) { $txt += "`r`n" + ($r.Avisos -join "`r`n") }
             Set-ProgressoInst 100 $txt ([SenhaAD.Kit]::NivelCor(0))
             $i.Status.ForeColor = if ($r.Avisos.Count) { $Cor.Alerta } else { $Cor.Ok }
@@ -6836,7 +7480,7 @@ switch ($Modo) {
         if ($Conta) { $alvos = @(Get-Conta $Conta) } else { $alvos = @(Get-Contas | Where-Object { $_.Monitorar }) }
         Start-Bandeja   # ícone único na bandeja
         # Um runas por conta, um de cada vez (cada janela pede a senha da sua conta).
-        foreach ($c in $alvos) { if ($c) { Start-ViaRunas $c -Esperar:($alvos.Count -gt 1) } }
+        foreach ($c in $alvos) { if ($c) { [void](Start-ViaRunas $c -PedirSenha:$PedirSenha) } }   # uma janela por vez, sem console
     }
     'Status'  { $c = Get-ContaPadrao; if ($c -and -not (Send-Sinal $c.Id 'Status')) { Start-ViaRunas $c 'Status' } }
     'Trocar'  { $c = Get-ContaPadrao; if ($c -and -not (Send-Sinal $c.Id 'Trocar')) { Start-ViaRunas $c 'Trocar' } }   # a troca usa a sessão runas
