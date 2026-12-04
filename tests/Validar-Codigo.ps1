@@ -37,7 +37,7 @@ try {
     $fonte = Invoke-Expression $cs.Right.Extent.Text
     Add-Type -TypeDefinition $fonte -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Core -Language CSharp
     Ok $true 'C# compila'
-    foreach ($ic in 'usuario', 'novaconta', 'dominio', 'senha', 'etiqueta', 'servidor', 'terminal', 'olho', 'olhofechado', 'monitor', 'ferramenta', 'atualizar') {
+    foreach ($ic in 'usuario', 'novaconta', 'dominio', 'senha', 'etiqueta', 'servidor', 'terminal', 'olho', 'olhofechado', 'monitor', 'ferramenta', 'atualizar', 'sino') {
         $bmp = [SenhaAD.Kit]::IconeCampo($ic, 32, [System.Drawing.Color]::White)
         Ok ($bmp.Width -eq 32) "ícone '$ic'"
         $bmp.Dispose()
@@ -45,7 +45,8 @@ try {
     $emb = [psobject]::AsPSObject((New-Object SenhaAD.Acoes))
     Ok ([SenhaAD.Kit]::Base($emb) -is [SenhaAD.Acoes]) 'células recebem o objeto real (PSObject desembrulhado)'
     $btn = New-Object SenhaAD.IconButton
-    Ok ($null -ne $btn) 'botão de ícone (atualização) cria'
+    Ok ($null -ne $btn) 'botão de ícone (atualização/sino) cria'
+    Ok ([bool]([SenhaAD.NetOnly].GetMethod('Iniciar'))) 'entrada nativa (CreateProcessWithLogonW) compilada'
 } catch { Ok $false "C# compila: $($_.Exception.Message)" }
 
 # 3) notas da versão
