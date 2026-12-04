@@ -37,11 +37,17 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.14.0'
+$VersaoApp = '3.14.1'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.14.1' = @(
+        'Melhoria: topo do painel reorganizado como em outros aplicativos. A barra de título tem só o nome e, à direita, ícones discretos (sino, configurações e mais), separados dos botões da janela.',
+        'Melhoria: "+ Nova conta" foi para o início da barra da lista, ao lado da busca (que ficou maior e mostra o que dá para buscar) e do filtro de etiquetas; o status das ações aparece no fim dessa barra.',
+        'Melhoria: o ícone de atualização só aparece quando há versão nova ou baixada; nos outros casos, "Atualizações automáticas" fica na engrenagem.',
+        'Melhoria: a engrenagem reúne tudo que se configura (avisos, atualizações, chave mestra do cofre, colunas, RSAT) e o ⋯ ficou com as ações ocasionais (cofre, backup, pacote .zip, novidades, diagnóstico). Os menus abrem alinhados à direita, embaixo do ícone.'
+    )
     '3.14.0' = @(
         'Novo: o programa não abre mais o cmd/runas. A senha da conta é pedida numa janela própria, conferida no AD antes de iniciar, e o monitor sobe numa sessão só de rede (o mesmo que o runas /netonly faz), sem console.',
         'Novo: senhas guardadas no cofre são usadas para iniciar os monitores sozinhos, inclusive depois de cada atualização. Com chave mestra (Ferramentas > Proteção do cofre), ela é pedida uma única vez por sessão e desbloqueia todas as contas; no modo Windows, nem isso.',
@@ -334,6 +340,29 @@ namespace SenhaAD
                         g.DrawLine(p, cx, m + w * 0.02f, cx, m + w * 0.62f);
                         g.DrawLines(p, new PointF[] { new PointF(cx - w * 0.24f, m + w * 0.40f), new PointF(cx, m + w * 0.64f), new PointF(cx + w * 0.24f, m + w * 0.40f) });
                         g.DrawLines(p, new PointF[] { new PointF(m + w * 0.02f, m + w * 0.66f), new PointF(m + w * 0.02f, m + w * 0.96f), new PointF(m + w * 0.98f, m + w * 0.96f), new PointF(m + w * 0.98f, m + w * 0.66f) });
+                        break;
+                    }
+                    case "engrenagem":
+                    {
+                        float cx = m + w / 2, cy = m + w / 2;
+                        using (Pen dente = new Pen(c, Math.Max(2f, w * 0.15f)))
+                        {
+                            dente.StartCap = LineCap.Flat; dente.EndCap = LineCap.Flat;
+                            for (int i = 0; i < 8; i++)
+                            {
+                                double a = i * Math.PI / 4;
+                                g.DrawLine(dente, cx + (float)Math.Cos(a) * w * 0.30f, cy + (float)Math.Sin(a) * w * 0.30f,
+                                                  cx + (float)Math.Cos(a) * w * 0.48f, cy + (float)Math.Sin(a) * w * 0.48f);
+                            }
+                        }
+                        g.DrawEllipse(p, cx - w * 0.31f, cy - w * 0.31f, w * 0.62f, w * 0.62f);
+                        g.DrawEllipse(p, cx - w * 0.12f, cy - w * 0.12f, w * 0.24f, w * 0.24f);
+                        break;
+                    }
+                    case "mais":
+                    {
+                        float r = Math.Max(1.6f, w * 0.10f), cy = m + w / 2;
+                        for (int i = 0; i < 3; i++) g.FillEllipse(b, m + w * (0.14f + i * 0.36f) - r, cy - r, 2 * r, 2 * r);
                         break;
                     }
                     case "sino":
@@ -2984,6 +3013,7 @@ function Update-LayoutMini {
     Set-ColunasCabem $h.Grade ($h.Caixa.Width - $h.Caixa.Padding.Horizontal) $quer @('Senha')
     $h.Vazio.Visible = $false
     if ($h.FaixaAtu) { $h.FaixaAtu.Visible = $false }
+    if ($h.Atualizar) { $h.Atualizar.Visible = $false }
 }
 
 function Get-TamanhoMini {
@@ -3009,7 +3039,7 @@ function Set-ModoMini([bool]$Ligar) {
         $h.BotaoMini.Text = if ($Ligar) { $h.GlifoNormal } else { $h.GlifoMini }
         $f.TopMost = $Ligar
         $f.Radius = if ($Ligar) { D 12 } else { D 16 }
-        $f.AlturaTitulo = if ($Ligar) { D 38 } else { D 58 }
+        $f.AlturaTitulo = if ($Ligar) { D 38 } else { D 46 }
         $g.ColumnHeadersVisible = -not $Ligar
         $g.RowTemplate.Height = if ($Ligar) { D 36 } else { D 40 }
         $h.Titulo.Font = New-Object System.Drawing.Font('Segoe UI', $(if ($Ligar) { 10.5 } else { 12.5 }), [System.Drawing.FontStyle]::Bold)
@@ -3586,7 +3616,8 @@ function Set-AncorasHub {
     $topoLarg = [System.Windows.Forms.AnchorStyles]'Top, Left, Right'
     $tudo = [System.Windows.Forms.AnchorStyles]'Top, Bottom, Left, Right'
     $baixoLarg = [System.Windows.Forms.AnchorStyles]'Bottom, Left, Right'
-    foreach ($c in @($h.BotoesJanela) + @($h.NovaConta, $h.Engrenagem, $h.Atualizar, $h.Sino, $h.Ferramentas, $h.Busca, $h.Filtro)) { if ($c) { $c.Anchor = $topoDir } }
+    foreach ($c in @($h.BotoesJanela) + @($h.Engrenagem, $h.Atualizar, $h.Sino, $h.Ferramentas, $h.SepJanela)) { if ($c) { $c.Anchor = $topoDir } }
+    # barra da lista (Nova conta, busca, etiquetas) fica presa à esquerda, como em outros apps
     if ($h.FaixaAtu) { $h.FaixaAtu.Anchor = [System.Windows.Forms.AnchorStyles]'Bottom, Left, Right' }
     foreach ($c in @($h.Titulo, $h.Sub, $h.Mensagem)) { if ($c) { $c.Anchor = $topoLarg } }
     if ($h.Caixa) { $h.Caixa.Anchor = $tudo }
@@ -3638,18 +3669,23 @@ function Update-LayoutHub {
 
     $f.SuspendLayout()
     try {
-        # Cabeçalho
+        # Barra de título: tudo centralizado na mesma linha dos botões da janela (centro em y = 21)
+        $centro = D 21
         $bx = $W - (D 6)
         foreach ($b in $h.BotoesJanela) { if (-not $b.Visible) { continue }; $bx -= $b.Width; $b.Location = & $ponto $bx (D 6) }
         $h.Maximizar.Text = if ($f.Maximizada) { $h.GlifoRestaurar } else { $h.GlifoMaximizar }
-        if ($W -lt (D 660)) { $h.NovaConta.Text = '+'; $h.NovaConta.Width = D 38 } else { $h.NovaConta.Text = '+  Nova conta'; $h.NovaConta.Width = D 136 }
-        $x = $bx - (D 10)
-        foreach ($b in @($h.Ferramentas, $h.Sino, $h.Atualizar, $h.Engrenagem, $h.NovaConta)) { $x -= $b.Width; $b.Location = & $ponto $x ($P - (D 6)); $x -= D 8 }
-        $h.Icone.Size = New-Object System.Drawing.Size((D 30), (D 30))
-        $h.Icone.Location = & $ponto $P ($P - (D 2))
-        $h.Titulo.Location = & $ponto ($P + (D 42)) ($P + (D 2))
-        $h.Titulo.Size = New-Object System.Drawing.Size([int][math]::Max(0, $h.NovaConta.Left - $h.Titulo.Left - (D 10)), $h.TituloAltura)   # janela estreita: o título encolhe (com reticências) em vez de passar por baixo dos botões
-        $y = [math]::Max($h.Titulo.Bottom, $h.Icone.Bottom) + (D 10)
+        $h.SepJanela.Location = & $ponto ($bx - (D 8)) ($centro - $h.SepJanela.Height / 2)
+        $x = $h.SepJanela.Left - (D 8)
+        $h.Atualizar.Visible = [bool]$h.AtualizarVisivel
+        foreach ($b in @($h.Ferramentas, $h.Engrenagem, $h.Sino, $h.Atualizar)) {
+            if ($b -eq $h.Atualizar -and -not $h.AtualizarVisivel) { continue }
+            $x -= $b.Width; $b.Location = & $ponto $x ($centro - $b.Height / 2); $x -= D 2
+        }
+        $h.Icone.Size = New-Object System.Drawing.Size((D 24), (D 24))
+        $h.Icone.Location = & $ponto $P ($centro - (D 12))
+        $h.Titulo.Location = & $ponto ($P + (D 34)) ($centro - $h.TituloAltura / 2)
+        $h.Titulo.Size = New-Object System.Drawing.Size([int][math]::Max(0, $x - (D 12) - $h.Titulo.Left), $h.TituloAltura)   # janela estreita: o título encolhe com reticências
+        $y = D 50
 
         $h.Sub.Visible = -not $compacto
         if ($h.Sub.Visible) { $h.Sub.Location = & $ponto $P $y; Set-TextoRotulo $h.Sub $h.SubTexto $Larg; $y = $h.Sub.Bottom + (D 14) }
@@ -3679,15 +3715,28 @@ function Update-LayoutHub {
             $y = $h.Salvar.Bottom + (D 18)
         }
 
-        # Título da tabela, mensagens, filtro de etiquetas e busca na mesma linha
-        $largBusca = if ($Larg -lt (D 640)) { D 150 } else { D 230 }
-        $h.Busca.Width = $largBusca; $h.CaixaBusca.Width = $largBusca - (D 40)
-        $h.Busca.Location = & $ponto ($P + $Larg - $largBusca) $y
-        $h.Filtro.Width = if ($Larg -lt (D 640)) { D 116 } else { D 150 }
-        $h.Filtro.Location = & $ponto ($h.Busca.Left - (D 8) - $h.Filtro.Width) $y
-        $h.Sec2.Location = & $ponto $P ($y + (D 8)); $h.Sec2.Width = D 70
-        $h.Mensagem.Location = & $ponto ($P + (D 76)) ($y + (D 7)); $h.Mensagem.Width = [math]::Max((D 40), $h.Filtro.Left - (D 10) - ($P + (D 76)))
-        $yTabela = $h.Busca.Bottom + (D 8)
+        # Barra de ferramentas da lista: [+ Nova conta] [busca .........] [Etiquetas ▾]   mensagem de status
+        # (ação principal à esquerda, como "Novo" no Outlook/GitHub; a busca ocupa o espaço que sobra, até um limite)
+        $h.Sec2.Visible = $false
+        $altBarra = D 34
+        if ($Larg -lt (D 560)) { $h.NovaConta.Text = '+'; $h.NovaConta.Width = D 40 } else { $h.NovaConta.Text = '+  Nova conta'; $h.NovaConta.Width = D 136 }
+        $h.NovaConta.Height = $altBarra
+        $h.NovaConta.Location = & $ponto $P $y
+        $h.Filtro.Width = if ($Larg -lt (D 640)) { D 112 } else { D 140 }
+        $h.Filtro.Height = $altBarra
+        $livre = $Larg - $h.NovaConta.Width - $h.Filtro.Width - (D 20)
+        $largBusca = [int][math]::Max((D 120), [math]::Min((D 380), $livre - $(if ($Larg -ge (D 900)) { D 220 } else { 0 })))
+        $h.Busca.Location = & $ponto ($h.NovaConta.Right + (D 10)) $y
+        $h.Busca.Size = New-Object System.Drawing.Size($largBusca, $altBarra)
+        $h.CaixaBusca.Width = $largBusca - (D 40)
+        $h.CaixaBusca.Top = [int](($altBarra - $h.CaixaBusca.PreferredHeight) / 2); $h.DicaBusca.Top = $h.CaixaBusca.Top
+        $h.DicaBusca.Text = if ($largBusca -ge (D 300)) { 'Buscar conta, domínio ou etiqueta  (Ctrl+F)' } else { 'Buscar  (Ctrl+F)' }
+        $h.Filtro.Location = & $ponto ($h.Busca.Right + (D 10)) $y
+        $xm = $h.Filtro.Right + (D 14)
+        $h.Mensagem.Visible = (($P + $Larg - $xm) -ge (D 80))
+        $h.Mensagem.Location = & $ponto $xm ($y + [int](($altBarra - $h.Mensagem.Height) / 2))
+        $h.Mensagem.Width = [math]::Max((D 40), $P + $Larg - $xm)
+        $yTabela = $y + $altBarra + (D 10)
 
         # Rodapé, de baixo para cima
         Set-TextoRotulo $h.Versao $h.VersaoTexto $Larg
@@ -5551,6 +5600,8 @@ function Update-BotaoAtualizar {
                 elseif ($nova) { "Versão $($cfg.VersaoCanal) disponível: clique para ver as novidades" }
                 else { 'Atualizações: procurar agora, instalar ou aplicar um pacote .zip' }
         if ($h.Atualizar.CorBadge -ne $corB) { $h.Atualizar.CorBadge = $corB; $h.Atualizar.Invalidate() }
+        $mostrar = [bool]($pend -or $nova)   # o ícone só aparece quando há o que atualizar
+        if ([bool]$h.AtualizarVisivel -ne $mostrar) { $h.AtualizarVisivel = $mostrar; if (-not $h.Mini) { Invoke-LayoutHub } }
         if ($h.DicaAtu -ne $dica) { $h.Dicas.SetToolTip($h.Atualizar, $dica); $h.DicaAtu = $dica }
     } catch { }
 }
@@ -5580,8 +5631,8 @@ function Show-MenuAtualizar {
     [void]$m.Items.Add('Atualizar a partir de um arquivo .zip…', [SenhaAD.Kit]::IconeCampo('atualizar', $tamIc, $Cor.Texto), { Invoke-AtualizacaoHub })
     [void]$m.Items.Add('-')
     [void]$m.Items.Add('Configurar atualizações automáticas…', [SenhaAD.Kit]::IconeCampo('servidor', $tamIc, $Cor.Texto), { Show-ConfigAtualizacao; Update-BotaoAtualizar })
-    $b = $h.Atualizar
-    $m.Show($b, (New-Object System.Drawing.Point(0, $b.Height)))
+    # sem versão nova o ícone fica oculto: abre a partir da engrenagem
+    Show-MenuTitulo $m $(if ($h.AtualizarVisivel) { $h.Atualizar } else { $h.Engrenagem })
 }
 
 function Start-VerificacaoHub {
@@ -5807,8 +5858,31 @@ function Test-NovidadesPendentes {
     } catch { return $null }
 }
 
-function Show-MenuFerramentas {
+function Show-MenuTitulo($Menu, $Botao) {
+    # menus da barra de título abrem alinhados pela direita, logo abaixo do ícone
+    $Menu.Show($Botao, (New-Object System.Drawing.Point($Botao.Width, ($Botao.Height + (D 2)))), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft)
+}
+
+function Show-MenuConfiguracoes {
+    <# Engrenagem: tudo que se configura (antes espalhado entre engrenagem e ⋯). #>
     $m = New-Object System.Windows.Forms.ContextMenuStrip
+    $ic = { param($n) [SenhaAD.Kit]::IconeCampo($n, (D 16), $Cor.Texto) }
+    $t = $m.Items.Add('Configurações'); $t.Enabled = $false
+    [void]$m.Items.Add('Avisos e notificações…', (& $ic 'sino'), { Invoke-AcaoHub 'Config' })
+    [void]$m.Items.Add('Atualizações automáticas…', (& $ic 'atualizar'), { Show-ConfigAtualizacao; Update-BotaoAtualizar })
+    [void]$m.Items.Add('Proteção do cofre (chave mestra)…', (& $ic 'senha'), { [void](Show-ProtecaoCofre); Update-TabelaHub -Forcar })
+    [void]$m.Items.Add('Colunas da tabela…', (& $ic 'terminal'), { Show-MenuColunas })
+    [void]$m.Items.Add('-')
+    if ($script:RsatInst -and -not $script:RsatInst.Fim) { $i = $m.Items.Add('RSAT: instalando em segundo plano…'); $i.Enabled = $false }
+    elseif (Test-RsatInstalado) { $i = $m.Items.Add("RSAT instalado  ·  acesso ao AD: $(if ($script:ModoAD -eq 'RSAT') { 'RSAT' } else { 'nativo (reabra o painel)' })"); $i.Enabled = $false }
+    else { [void]$m.Items.Add('Instalar o RSAT (Active Directory)…', (& $ic 'ferramenta'), { Show-InstalarRsat }) }
+    Show-MenuTitulo $m $script:Hub.Engrenagem
+}
+
+function Show-MenuFerramentas {
+    <# ⋯ (Mais): ações ocasionais — cofre, backup, pacote manual, novidades e diagnóstico. #>
+    $m = New-Object System.Windows.Forms.ContextMenuStrip
+    $ic = { param($n) [SenhaAD.Kit]::IconeCampo($n, (D 16), $Cor.Texto) }
     $modo = Get-ModoCofre
     $estado = switch ($modo) {
         'Windows' { 'Cofre: protegido pelo Windows' }
@@ -5816,26 +5890,18 @@ function Show-MenuFerramentas {
     }
     $i = $m.Items.Add($estado); $i.Enabled = $false
     if ($modo -ne 'Windows') {
-        if (Test-CofreAberto) { [void]$m.Items.Add('Bloquear o cofre agora', $null, { Lock-Cofre 'manual'; Set-MensagemHub 'Cofre bloqueado.' }) }
-        else { [void]$m.Items.Add('Desbloquear o cofre', $null, { if (Unlock-Cofre 'usar o cofre') { Set-MensagemHub 'Cofre desbloqueado.' $Cor.Ok } }) }
+        if (Test-CofreAberto) { [void]$m.Items.Add('Bloquear o cofre agora', (& $ic 'senha'), { Lock-Cofre 'manual'; Set-MensagemHub 'Cofre bloqueado.' }) }
+        else { [void]$m.Items.Add('Desbloquear o cofre', (& $ic 'senha'), { if (Unlock-Cofre 'usar o cofre') { Set-MensagemHub 'Cofre desbloqueado.' $Cor.Ok } }) }
     }
-    [void]$m.Items.Add('Proteção do cofre…', $null, { [void](Show-ProtecaoCofre); Update-TabelaHub -Forcar })
-    [void]$m.Items.Add('-')
-    [void]$m.Items.Add('Atualizações…  (também no ícone de seta, ao lado)', $null, { Show-MenuAtualizar })
-    [void]$m.Items.Add('-')
     [void]$m.Items.Add('Exportar backup criptografado…', $null, { Export-BackupCofre })
     [void]$m.Items.Add('Importar backup…', $null, { Import-BackupCofre })
     [void]$m.Items.Add('-')
+    [void]$m.Items.Add('Atualizar a partir de um arquivo .zip…', (& $ic 'atualizar'), { Invoke-AtualizacaoHub })
+    [void]$m.Items.Add("Novidades (notas da versão $VersaoApp)…", $null, { Show-Novidades })
+    [void]$m.Items.Add('-')
     [void]$m.Items.Add('Exportar diagnóstico…', $null, { Export-Diagnostico })
     [void]$m.Items.Add('Abrir pasta de registros', $null, { if (-not (Test-Path $DirLogs)) { New-Item -ItemType Directory $DirLogs -Force | Out-Null }; Start-Process explorer.exe $DirLogs })
-    [void]$m.Items.Add('-')
-    [void]$m.Items.Add("Novidades (notas de versão $VersaoApp)…", $null, { Show-Novidades })
-    [void]$m.Items.Add('-')
-    if ($script:RsatInst -and -not $script:RsatInst.Fim) { $i = $m.Items.Add('RSAT: instalando em segundo plano…'); $i.Enabled = $false }
-    elseif (Test-RsatInstalado) { $i = $m.Items.Add("RSAT instalado  ·  acesso ao AD: $(if ($script:ModoAD -eq 'RSAT') { 'RSAT' } else { 'nativo (reabra o painel)' })"); $i.Enabled = $false }
-    else { [void]$m.Items.Add('Instalar o RSAT (Active Directory)…', $null, { Show-InstalarRsat }) }
-    $b = $script:Hub.Ferramentas
-    $m.Show($b, (New-Object System.Drawing.Point(0, $b.Height)))
+    Show-MenuTitulo $m $script:Hub.Ferramentas
 }
 #endregion
 
@@ -6030,7 +6096,7 @@ function Show-Hub {
     $f = New-Object SenhaAD.DarkForm
     $f.Radius = D 16
     $f.Redimensionavel = $true; $f.Composto = $false   # pintura em lote (WM_SETREDRAW) é mais fluida que WS_EX_COMPOSITED
-    $f.Grip = D 7; $f.AlturaTitulo = D 58
+    $f.Grip = D 7; $f.AlturaTitulo = D 46
     $f.ShowInTaskbar = $true; $f.Text = 'Senha AD - Contas'
     try { $f.Icon = [SenhaAD.Kit]::ToIcon([SenhaAD.Kit]::Simbolo(1, 32)) } catch { }
 
@@ -6071,21 +6137,32 @@ function Show-Hub {
     $tip.SetToolTip($bMini, 'Miniatura / painel completo'); $tip.SetToolTip($bMin, 'Minimizar'); $tip.SetToolTip($bMax, 'Maximizar / restaurar'); $tip.SetToolTip($bFechar, 'Fechar')
     $bNova = New-Botao '+  Nova conta' 0 0 (D 136) -Primario
     $bNova.add_Click({ Open-Cadastro })
-    $bEngr = New-BotaoIcone ([string][char]0xE713) ([string][char]0x2699)
-    $bEngr.add_Click({ Invoke-AcaoHub 'Config' })
-    $bMais = New-BotaoIcone ([string][char]0xE712) ([string][char]0x22EF)
+    # Barra de título (padrão Teams/VS Code/GitHub Desktop): ícones discretos à direita, perto dos botões da janela.
+    # Ordem: [atualizar, só quando há versão] [sino] [configurações] [mais] | [miniatura] [–] [□] [×]
+    $novoIcone = {
+        param($Nome)
+        $b = New-Object SenhaAD.IconButton
+        $b.Icone = $Nome; $b.Radius = D 6; $b.Size = New-Object System.Drawing.Size((D 36), (D 30))
+        $b.Fill = $Cor.Fundo; $b.FillHover = [System.Drawing.Color]::FromArgb(62, 62, 62); $b.CorIcone = [System.Drawing.Color]::FromArgb(205, 205, 205)
+        $b
+    }
+    $bEngr = & $novoIcone 'engrenagem'
+    $bEngr.add_Click({ Show-MenuConfiguracoes })
+    $bMais = & $novoIcone 'mais'
     $bMais.add_Click({ Show-MenuFerramentas })
-    $bAtu = New-Object SenhaAD.IconButton
-    $bAtu.Icone = 'atualizar'; $bAtu.Radius = D 8; $bAtu.Size = New-Object System.Drawing.Size((D 38), (D 34))
+    $bAtu = & $novoIcone 'atualizar'
+    $bAtu.CorIcone = [System.Drawing.Color]::FromArgb(150, 190, 255)
     $bAtu.add_Click({ Show-MenuAtualizar })
-    $bSino = New-Object SenhaAD.IconButton
-    $bSino.Icone = 'sino'; $bSino.Radius = D 8; $bSino.Size = New-Object System.Drawing.Size((D 38), (D 34))
+    $bSino = & $novoIcone 'sino'
     $bSino.add_Click({ Show-CentralNotificacoes })
-    $tip.SetToolTip($bNova, 'Cadastrar uma nova conta'); $tip.SetToolTip($bEngr, 'Notificações')
-    $tip.SetToolTip($bMais, 'Ferramentas: cofre, backup, diagnóstico e novidades')
+    $sepJanela = New-Object System.Windows.Forms.Panel
+    $sepJanela.Size = New-Object System.Drawing.Size(1, (D 18)); $sepJanela.BackColor = $Cor.Linha
+    $f.Controls.Add($sepJanela)
+    $tip.SetToolTip($bNova, 'Cadastrar uma nova conta'); $tip.SetToolTip($bEngr, 'Configurações: avisos, atualizações, cofre')
+    $tip.SetToolTip($bMais, 'Mais: cofre, backup, diagnóstico e novidades')
     $tip.SetToolTip($bAtu, 'Atualizações: procurar agora, instalar ou aplicar um pacote .zip')
     $tip.SetToolTip($bSino, 'Notificações')
-    $h.NovaConta = $bNova; $h.Engrenagem = $bEngr; $h.Ferramentas = $bMais; $h.Dicas = $tip; $h.Atualizar = $bAtu; $h.Sino = $bSino
+    $h.NovaConta = $bNova; $h.Engrenagem = $bEngr; $h.Ferramentas = $bMais; $h.Dicas = $tip; $h.Atualizar = $bAtu; $h.Sino = $bSino; $h.SepJanela = $sepJanela; $h.AtualizarVisivel = $false
     $f.Controls.AddRange(@($ico, $tit, $bFechar, $bMax, $bMin, $bMini, $bNova, $bEngr, $bAtu, $bSino, $bMais))
     $h.SubTexto = 'Cadastre usuários e domínios do Active Directory e escolha quais o sistema deve verificar. Cada conta ligada em "Monitorar" abre sua própria sessão runas /netonly.'
     $sub = New-Rotulo $h.SubTexto 0 0 (D 400) 9.75 'Regular' $Cor.Texto
@@ -6254,7 +6331,7 @@ function Show-Hub {
     $h.Salvar = $bSalvarConta; $h.Limpar = $bLimpar; $h.Mensagem = $msg; $h.Sec2 = $sec2
     $h.Caixa = $caixa; $h.Grade = $g; $h.Vazio = $vazio; $h.Acoes = $botoesAcao; $h.Legenda = $leg; $h.Versao = $verLbl
     # controles que só existem no painel completo (somem na miniatura)
-    $h.SoNormal = @($bNova, $bEngr, $bAtu, $bSino, $bMais, $pnBusca, $bFiltro, $sub, $sec1, $bSalvarConta, $bLimpar, $msg, $sec2, $leg, $verLbl) + $botoesAcao +
+    $h.SoNormal = @($bNova, $bEngr, $bSino, $bMais, $sepJanela, $pnBusca, $bFiltro, $sub, $sec1, $bSalvarConta, $bLimpar, $msg, $sec2, $leg, $verLbl) + $botoesAcao +
                   @($h.Campos | ForEach-Object { $_.Rotulo; $_.Painel })
 
     # Toggle "Monitorar": liga = inicia o monitor (pede a senha no runas); desliga = para o monitor.
