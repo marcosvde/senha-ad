@@ -47,7 +47,8 @@ $NotasVersao = [ordered]@{
     '3.13.0' = @(
         'Novo: as versões passam a ser publicadas no GitHub (Releases). As máquinas usam o canal github.com/.../releases/latest/download/ultima.json já embutido na instalação.',
         'Novo: cada versão é gerada e testada automaticamente no GitHub Actions, num Windows de verdade: sintaxe dos scripts, compilação dos componentes visuais e teste completo da atualização (encontrar, baixar, conferir SHA-256, recusar pacote adulterado).',
-        'Privacidade: o código não traz mais domínio nem conta padrão; a primeira conta é cadastrada pelo painel.'
+        'Privacidade: o código não traz mais domínio nem conta padrão; a primeira conta é cadastrada pelo painel.',
+        'Correção (achada pelo teste automático): a limpeza de downloads antigos podia apagar a atualização recém-baixada quando o Windows informa a pasta com nome curto (8.3).'
     )
     '3.12.0' = @(
         'Melhoria: a janela de nova conta cabe em qualquer tela. O cabeçalho e os botões Cancelar/Adicionar ficam sempre visíveis e só o meio rola quando falta altura.',
@@ -4538,7 +4539,9 @@ function Save-PacoteBaixado([string]$Zip, $Manifesto) {
     try { (Get-NotasManifesto $Manifesto | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $raiz 'notas-canal.json') -Encoding UTF8 } catch { }
     Write-Log "Atualização $($Manifesto.Versao) baixada e validada em $raiz"
     # limpa versões antigas baixadas
-    Get-ChildItem $DirAtualizacoes -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $dest } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    # compara pelo NOME da pasta: o caminho completo pode vir em formato curto (8.3, ex.: RUNNER~1) de um lado e longo do outro
+    $manter = Split-Path $dest -Leaf
+    Get-ChildItem $DirAtualizacoes -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne $manter } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     return $raiz
 }
 
