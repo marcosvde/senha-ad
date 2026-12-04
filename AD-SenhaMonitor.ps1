@@ -36,11 +36,16 @@ param(
     [switch]$RetomarInicio   # usado pela atualização na inicialização: depois de instalar, sobe os monitores
 )
 
-$VersaoApp = '3.13.1'
+$VersaoApp = '3.13.2'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.13.2' = @(
+        'Correção: na janela de nova conta, as dicas dos campos, a opção "Começar a monitorar agora" e a descrição do topo apareciam empilhadas no canto superior esquerdo. Agora cada uma fica no seu lugar: a dica embaixo do campo e a opção de monitorar no fim do formulário.',
+        'Correção: a prévia do runas não fica mais colada nos campos, e o título da seção não se sobrepõe mais à descrição.',
+        'Correção: o mesmo ajuste vale para a dica do campo "Canal de atualização", em Atualizações automáticas.'
+    )
     '3.13.1' = @(
         'Versão de teste do canal de atualização pelo GitHub: confirma que as máquinas na 3.13.0 encontram, baixam, conferem e instalam a versão nova sozinhas. Não há mudanças de funcionamento.'
     )
@@ -3071,7 +3076,10 @@ function Set-PosCampo($Campo, [int]$X, [int]$Y, [int]$Larg) {
     $Campo.Caixa.Width = [math]::Max((D 40), $Larg - (D 40) - $resto)
     if ($Campo.Olho) { $Campo.Olho.Location = New-Object System.Drawing.Point(($Larg - (D 12) - $Campo.Olho.Width), [int](((D 40) - $Campo.Olho.Height) / 2)) }
     $fim = $Campo.Painel.Bottom
-    if ($Campo.Nota.Visible) {
+    # não lê .Visible: antes de a janela aparecer o Windows responde sempre "invisível" (era o que empilhava as notas no topo)
+    $mostrarNota = [bool]$Campo.NotaAtual
+    $Campo.Nota.Visible = $mostrarNota
+    if ($mostrarNota) {
         Set-TextoRotulo $Campo.Nota $Campo.NotaAtual $Larg
         $Campo.Nota.Location = New-Object System.Drawing.Point($X, ($fim + (D 4)))
         $fim = $Campo.Nota.Bottom
@@ -3201,7 +3209,7 @@ function Show-CadastroConta([string]$Id = '') {
     }
 
     $script:Cad = @{
-        Form = $f; Conta = $conta; Id = $Id; P = $P; Larg = $Larg; W = $W; Tela = $a; Corpo = $corpo; TgNota = $tgNota; Fechar = $fechar; XTit = $xTit; SubTexto = $subTxt
+        Form = $f; Conta = $conta; Id = $Id; P = $P; Larg = $Larg; W = $W; Tela = $a; Corpo = $corpo; TgNota = $tgNota; MostrarMonitor = (-not $conta); Fechar = $fechar; XTit = $xTit; SubTexto = $subTxt
         Selo = $selo; Titulo = $tit; Sub = $sub; Sec1 = $sec1; Sec2 = $sec2; U = $cU; D = $cD; S = $cS; E = $cE; C = $cC; R = $cR
         Previa = $prev; IcPrevia = $icPrev; TxPrevia = $txPrev; Chips = $chips; LinkAv = $lnkAv; Avancado = [bool]($conta -and ($conta.Controlador -or ($conta.RunasUsuario -and $conta.RunasUsuario -ne $conta.Usuario)))
         Monitorar = $tgMon; Linha = $linha; Msg = $msg; Cancelar = $bCancelar; Salvar = $bSalvar; Resultado = $null
@@ -3247,7 +3255,7 @@ function Show-CadastroConta([string]$Id = '') {
         $k.LinkAv.Location = & $ponto $P $y; $y = $k.LinkAv.Bottom + (D 10)
         foreach ($cc in @($k.C, $k.R)) {
             foreach ($ctl in @($cc.Rotulo, $cc.Painel)) { $ctl.Visible = $k.Avancado }
-            $cc.Nota.Visible = ($k.Avancado -and [bool]$cc.NotaAtual)
+            if (-not $k.Avancado) { $cc.Nota.Visible = $false }   # aberto: Set-PosCampo decide
         }
         if ($k.Avancado) {
             if ($duas) {
@@ -3259,7 +3267,7 @@ function Show-CadastroConta([string]$Id = '') {
                 $y = (Set-PosCampo $k.R $P $y $Larg) + (D 14)
             }
         }
-        if ($k.Monitorar.Visible) {
+        if ($k.MostrarMonitor) {
             $k.Monitorar.Location = & $ponto $P $y; $k.Monitorar.Width = $Larg; $y = $k.Monitorar.Bottom + (D 4)
             $k.TgNota.Location = & $ponto $P $y; Set-TextoRotulo $k.TgNota $k.TgNota.Text $Larg; $y = $k.TgNota.Bottom
         }
@@ -3281,8 +3289,8 @@ function Show-CadastroConta([string]$Id = '') {
         Set-TextoRotulo $k.Titulo $k.Titulo.Text $largTit
         $k.Fechar.Location = & $ponto ($W - (D 44)) (D 12)
         $k.Sub.Visible = -not $compacto
-        if ($k.Sub.Visible) { $k.Sub.Top = $k.Titulo.Bottom + (D 2); Set-TextoRotulo $k.Sub $k.SubTexto ($W - $k.XTit - $P) }
-        $topo = [math]::Max($k.Selo.Bottom, $(if ($k.Sub.Visible) { $k.Sub.Bottom } else { $k.Titulo.Bottom })) + $(if ($compacto) { D 12 } else { D 18 })
+        if (-not $compacto) { $k.Sub.Top = $k.Titulo.Bottom + (D 2); Set-TextoRotulo $k.Sub $k.SubTexto ($W - $k.XTit - $P) }
+        $topo = [math]::Max($k.Selo.Bottom, $(if (-not $compacto) { $k.Sub.Bottom } else { $k.Titulo.Bottom })) + $(if ($compacto) { D 12 } else { D 18 })
         # rodapé
         $largRod = $W - 2 * $P
         $temMsg = [bool]$k.Msg.Text.Trim()
@@ -3374,7 +3382,7 @@ function Show-CadastroConta([string]$Id = '') {
         }
         $r = Save-CadastroConta -IdAtual $k.Id -Usuario $k.U.Caixa.Text.Trim() -Dominio $k.D.Caixa.Text.Trim() `
                  -Controlador $k.C.Caixa.Text.Trim() -Runas $k.R.Caixa.Text.Trim() -Etiqueta $k.E.Caixa.Text.Trim() `
-                 -Senha $k.S.Caixa.Text -Monitorar:($k.Monitorar.Visible -and $k.Monitorar.Checked)
+                 -Senha $k.S.Caixa.Text -Monitorar:($k.MostrarMonitor -and $k.Monitorar.Checked)
         $k.S.Caixa.Text = ''
         if (-not $r.Ok) { $k.Msg.ForeColor = $Cor.Erro; $k.Msg.Text = $r.Msg; & $k.Layout; return }   # mensagem no rodapé fixo (sempre visível)
         $k.Resultado = $r
