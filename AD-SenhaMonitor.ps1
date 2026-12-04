@@ -36,11 +36,16 @@ param(
     [switch]$RetomarInicio   # usado pela atualização na inicialização: depois de instalar, sobe os monitores
 )
 
-$VersaoApp = '3.13.2'
+$VersaoApp = '3.13.3'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.13.3' = @(
+        'Novo: quando uma versão nova é publicada, aparece uma notificação do Windows "Senha AD X disponível" com o resumo da novidade. Um clique abre as notas completas e as opções de atualizar.',
+        'Novo: se a versão não for instalada, a notificação lembra de novo a cada 24 h (versões puladas ou adiadas não incomodam). O menu do ícone da bandeja também mostra "Versão X disponível" em destaque.',
+        'Melhoria: a verificação passou a ser a cada 15 min por padrão (antes 6 h), para o aviso chegar logo depois da publicação. A consulta é leve: só lê o arquivo ultima.json. Dá para mudar em Atualizações automáticas (15 min, 1 h, 6 h ou 24 h).'
+    )
     '3.13.2' = @(
         'Correção: na janela de nova conta, as dicas dos campos, a opção "Começar a monitorar agora" e a descrição do topo apareciam empilhadas no canto superior esquerdo. Agora cada uma fica no seu lugar: a dica embaixo do campo e a opção de monitorar no fim do formulário.',
         'Correção: a prévia do runas não fica mais colada nos campos, e o título da seção não se sobrepõe mais à descrição.',
@@ -4431,14 +4436,15 @@ $DirAtualizacoes = Join-Path $env:LOCALAPPDATA 'SenhaAD\atualizacoes'
 $ChaveAtualizacao = Join-Path $ChaveReg 'Atualizacao'
 
 function Get-ConfigAtualizacao {
-    $c = [ordered]@{ Canal = $CanalAtualizacaoPadrao; Modo = 'Perguntar'; IntervaloHoras = 6; UltimaVerificacao = ''; UltimoResultado = ''
-                     VersaoPulada = ''; AdiarAte = ''; Pendente = ''; PendenteVersao = ''; VersaoCanal = '' }
+    $c = [ordered]@{ Canal = $CanalAtualizacaoPadrao; Modo = 'Perguntar'; IntervaloHoras = 0.25; UltimaVerificacao = ''; UltimoResultado = ''
+                     VersaoPulada = ''; AdiarAte = ''; Pendente = ''; PendenteVersao = ''; VersaoCanal = ''; NotificadaVersao = ''; NotificadaEm = '' }
     if (Test-Path $ChaveAtualizacao) {
         $r = Get-ItemProperty $ChaveAtualizacao
         foreach ($k in @($c.Keys)) { if ($null -ne $r.$k -and "$($r.$k)" -ne '') { $c[$k] = $r.$k } }
         if ($null -ne $r.Canal) { $c.Canal = [string]$r.Canal }   # canal vazio gravado = desligado de propósito
     }
-    $c.IntervaloHoras = [math]::Max(1, [int]$c.IntervaloHoras)
+    $iv = 0.25; try { $iv = [double]$c.IntervaloHoras } catch { }
+    $c.IntervaloHoras = [math]::Max(0.25, $iv)   # padrão: 15 min (consulta leve: só o ultima.json)
     if ($c.Modo -notin @('Perguntar', 'Automatico', 'Desligado')) { $c.Modo = 'Perguntar' }
     return $c
 }
@@ -4832,7 +4838,7 @@ function Show-ConfigAtualizacao {
     $altExp = 0   # altura fixa = a do texto mais longo, para nada pular ao trocar o modo
     foreach ($m in @('Perguntar', 'Automatico', 'Desligado')) { Set-TextoRotulo $explica (Get-TextoModoAtualizacao $m) $Larg; $altExp = [math]::Max($altExp, $explica.Height) }
     $explica.Height = $altExp; $explica.Text = Get-TextoModoAtualizacao $cfg.Modo
-    $si = & $segmentos 'Verificar a cada' @(@('1', '1 hora'), @('6', '6 horas'), @('12', '12 horas'), @('24', '24 horas')) ([string]$cfg.IntervaloHoras) ($explica.Bottom + (D 16))
+    $si = & $segmentos 'Verificar a cada' @(@('0.25', '15 min'), @('1', '1 hora'), @('6', '6 horas'), @('24', '24 horas')) ([string]$cfg.IntervaloHoras) ($explica.Bottom + (D 16))
 
     $quando = if ($cfg.UltimaVerificacao) { try { ([datetime]$cfg.UltimaVerificacao).ToString('dd/MM/yyyy HH:mm') } catch { '—' } } else { 'nunca' }
     $pend = Get-AtualizacaoPendenteSegura
@@ -5024,13 +5030,11 @@ function Step-AtualizacaoBandeja {
         if ($script:BuscaAtu) {
             $r = Complete-VerificacaoAtualizacao
             if (-not $r -or $r.Estado -ne 'Nova') { return }
+            # versão nova: guarda para o menu/clique e avisa com uma notificação do Windows
+            $script:UltimaNova = @{ Manifesto = $r.Manifesto; Canal = $r.Canal }
             $cfg = Get-ConfigAtualizacao
-            if ($cfg.Modo -eq 'Automatico') { Start-DownloadSilencioso $r.Manifesto $r.Canal; return }
-            if ($script:DialogoAberto) { Set-ConfigAtualizacao @{ UltimaVerificacao = '' }; $script:ProximaVerifAtu = (Get-Date).AddMinutes(10); return }   # outra janela aberta: tenta em 10 min
-            $script:DialogoAberto = $true; $script:TimerAtu.Stop()
-            try { $escolha = Show-AtualizacaoDisponivel $r.Manifesto $r.Canal 'Bandeja' } finally { $script:DialogoAberto = $false; $script:TimerAtu.Start() }
-            if ($escolha -eq 'Agora') { [void](Install-AtualizacaoPendente) }
-            elseif ($escolha -eq 'Inicializacao') { $script:Tray.ShowBalloonTip(6000, 'Senha AD', "A versão $($r.Manifesto.Versao) será instalada na próxima inicialização do Windows.", 'Info') }
+            if ($cfg.Modo -eq 'Automatico') { Start-DownloadSilencioso $r.Manifesto $r.Canal }
+            Send-AvisoNovaVersao $r.Manifesto ($cfg.Modo -eq 'Automatico')
             return
         }
         $cfg = Get-ConfigAtualizacao
@@ -5041,6 +5045,46 @@ function Step-AtualizacaoBandeja {
         if (((Get-Date) - $ult).TotalHours -lt $cfg.IntervaloHoras) { return }
         [void](Invoke-VerificacaoAtualizacao -Origem 'Bandeja')
     } catch { Write-Log ('Atualização (bandeja): ' + (Format-ErroLog $_)) 'AVISO'; $script:BuscaAtu = $null; $script:DownAtu = $null }
+}
+
+function Send-AvisoNovaVersao($Manifesto, [bool]$Baixando = $false) {
+    <#
+      Notificação do Windows (balão/toast da bandeja) quando o canal anuncia uma versão nova.
+      Avisa uma vez por versão e lembra de novo a cada 24 h enquanto ela não for instalada
+      (versão pulada ou "lembrar amanhã" não chegam aqui). Clique = notas + escolha de quando atualizar.
+    #>
+    $v = [string]$Manifesto.Versao
+    $cfg = Get-ConfigAtualizacao
+    $ultima = [datetime]::MinValue
+    if ($cfg.NotificadaEm) { try { $ultima = [datetime]$cfg.NotificadaEm } catch { } }
+    if ($cfg.NotificadaVersao -eq $v -and ((Get-Date) - $ultima).TotalHours -lt 24) { return }
+    $resumo = ''
+    try { $resumo = [string](@((Get-NotasManifesto $Manifesto)[$v])[0]) } catch { }
+    if ($resumo.Length -gt 110) { $resumo = $resumo.Substring(0, 107) + '...' }
+    $pend = Get-AtualizacaoPendenteSegura
+    $texto = if ($pend -and $pend.Versao -eq $v) { 'Já baixada: será instalada na próxima inicialização. Clique para ver as novidades ou instalar agora.' }
+             elseif ($Baixando) { 'Baixando em segundo plano; será instalada na próxima inicialização. Clique para ver as novidades.' }
+             else { $(if ($resumo) { "$resumo`n" } else { '' }) + 'Clique para ver as novidades e escolher quando atualizar.' }
+    if ($texto.Length -gt 250) { $texto = $texto.Substring(0, 247) + '...' }
+    $script:AcaoBalao = { Show-AtualizacaoDaBandeja }
+    $script:Tray.ShowBalloonTip(15000, "Senha AD $v disponível", $texto, 'Info')
+    Set-ConfigAtualizacao @{ NotificadaVersao = $v; NotificadaEm = (Get-Date).ToString('o') }
+    Write-Log "Atualização: notificação de nova versão $v exibida"
+}
+
+function Show-AtualizacaoDaBandeja {
+    # clique na notificação ou no item do menu da bandeja
+    $p = Get-AtualizacaoPendenteSegura
+    if ($p) { Show-NotasPendente $p; return }
+    if ($script:DownAtu) { $script:Tray.ShowBalloonTip(5000, 'Senha AD', 'A versão nova ainda está sendo baixada. Você será avisado quando estiver pronta.', 'Info'); return }
+    $n = $script:UltimaNova
+    if (-not $n) { $script:ProximaVerifAtu = Get-Date; Set-ConfigAtualizacao @{ NotificadaEm = '' }; [void](Invoke-VerificacaoAtualizacao -Manual -Origem 'Bandeja'); return }
+    if ($script:DialogoAberto) { return }
+    $script:DialogoAberto = $true; if ($script:TimerAtu) { $script:TimerAtu.Stop() }
+    try { $escolha = Show-AtualizacaoDisponivel $n.Manifesto $n.Canal 'Bandeja' } finally { $script:DialogoAberto = $false; if ($script:TimerAtu) { $script:TimerAtu.Start() } }
+    if ($escolha -eq 'Agora') { [void](Install-AtualizacaoPendente) }
+    elseif ($escolha -eq 'Inicializacao') { $script:Tray.ShowBalloonTip(6000, 'Senha AD', "A versão $($n.Manifesto.Versao) será instalada na próxima inicialização do Windows.", 'Info') }
+    elseif ($escolha -in @('Pular', 'Adiar')) { $script:UltimaNova = $null }
 }
 
 function Show-NotasPendente($Pendente, [string]$Origem = 'Bandeja') {
@@ -6659,6 +6703,9 @@ function Update-MenuAgente {
     $pendAtu = Get-AtualizacaoPendenteSegura
     if ($pendAtu) {
         $ia = $m.Items.Add("Atualização $($pendAtu.Versao) pronta: ver novidades e instalar…", $null, { $p = Get-AtualizacaoPendenteSegura; if ($p) { Show-NotasPendente $p } })
+        $ia.Font = New-Object System.Drawing.Font($ia.Font, [System.Drawing.FontStyle]::Bold)
+    } elseif ($script:UltimaNova) {
+        $ia = $m.Items.Add("Versão $($script:UltimaNova.Manifesto.Versao) disponível: ver novidades e atualizar…", $null, { Show-AtualizacaoDaBandeja })
         $ia.Font = New-Object System.Drawing.Font($ia.Font, [System.Drawing.FontStyle]::Bold)
     }
     [void]$m.Items.Add('Atualizações…', $null, {

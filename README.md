@@ -12,7 +12,7 @@ Monitora o vencimento da senha de contas do Active Directory em estações **Ful
 1. Baixe o `.zip` da [última versão](../../releases/latest).
 2. Extraia e dê duplo clique em **Instalar.cmd**.
 
-A partir daí o Senha AD verifica sozinho, pelo ícone da bandeja, se há versão nova (a cada 6 h por padrão) e mostra as novidades antes de atualizar. No painel, o ícone de seta para baixo permite procurar na hora, instalar ou aplicar um `.zip` manualmente.
+A partir daí o Senha AD verifica sozinho, pelo ícone da bandeja, se há versão nova (a cada 15 min por padrão) e avisa com uma notificação do Windows; um clique mostra as novidades e as opções de atualizar. No painel, o ícone de seta para baixo permite procurar na hora, instalar ou aplicar um `.zip` manualmente.
 
 ## Publicar uma versão nova
 
