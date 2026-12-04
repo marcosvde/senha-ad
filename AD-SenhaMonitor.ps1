@@ -36,11 +36,17 @@ param(
     [switch]$RetomarInicio   # usado pela atualização na inicialização: depois de instalar, sobe os monitores
 )
 
-$VersaoApp = '3.13.3'
+$VersaoApp = '3.13.4'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.13.4' = @(
+        'Melhoria: redimensionar o painel ficou suave. Durante o arraste, botões, busca, tabela e rodapé acompanham a borda pelo próprio Windows. A arrumação completa (textos e colunas) acontece quando o mouse para ou ao soltar a borda.',
+        'Melhoria: a janela não recria mais o contorno arredondado a cada passo do mouse (era a maior causa dos engasgos). Os cantos ficam retos só enquanto a borda é arrastada.',
+        'Melhoria: o painel pode ficar mais estreito: largura mínima de 540 para 440. As colunas fixas (Monitorar, Usuário, Validade e Ações) cabem nela, e a barra de validade encolhe o texto quando falta espaço.',
+        'Melhoria: em janela estreita, o título encolhe com reticências em vez de passar por baixo dos botões; a coluna Senha não cria mais uma fonte nova a cada redesenho.'
+    )
     '3.13.3' = @(
         'Novo: quando uma versão nova é publicada, aparece uma notificação do Windows "Senha AD X disponível" com o resumo da novidade. Um clique abre as notas completas e as opções de atualizar.',
         'Novo: se a versão não for instalada, a notificação lembra de novo a cada 24 h (versões puladas ou adiadas não incomodam). O menu do ícone da bandeja também mostra "Versão X disponível" em destaque.',
@@ -486,7 +492,19 @@ namespace SenhaAD
         }
 
         public bool Maximizada { get { return WindowState == FormWindowState.Maximized; } }
-        int RaioAtual { get { return Maximizada ? 0 : Radius; } }
+        // Durante o arraste da borda a janela fica sem cantos arredondados: recriar a região a cada
+        // passo do mouse custava um redesenho completo e era a maior fonte de "engasgos". Volta ao soltar.
+        bool emArraste, redimensionando; Size tamInicio;
+        public bool Redimensionando { get { return redimensionando; } }
+        int RaioAtual { get { return (Maximizada || redimensionando) ? 0 : Radius; } }
+
+        protected override void OnResizeBegin(EventArgs e) { emArraste = true; tamInicio = Size; base.OnResizeBegin(e); }
+        protected override void OnResizeEnd(EventArgs e)
+        {
+            emArraste = false;
+            if (redimensionando) { redimensionando = false; ultimaRegiao = Size.Empty; OnResize(EventArgs.Empty); }
+            base.OnResizeEnd(e);
+        }
 
         // Maximizar sem cobrir a barra de tarefas, no monitor em que a janela está.
         public void AtualizarLimites()
@@ -510,6 +528,7 @@ namespace SenhaAD
 
         protected override void OnResize(EventArgs e)
         {
+            if (emArraste && !redimensionando && Size != tamInicio) redimensionando = true;   // arrastar só para mover não conta
             base.OnResize(e);
             // 3.9: só recria a região arredondada quando o tamanho/raio realmente muda (antes: a cada evento de arraste)
             if (Size == ultimaRegiao && RaioAtual == ultimoRaio) return;
@@ -756,8 +775,9 @@ namespace SenhaAD
             if (p == null) return;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int pad = 10;
-            int txtW = (int)(cellBounds.Height * 2.7);
-            int barW = Math.Max(20, cellBounds.Width - 2 * pad - txtW);
+            int util = Math.Max(0, cellBounds.Width - 2 * pad - 8);
+            int txtW = Math.Min((int)(cellBounds.Height * 2.7), (int)(util * 0.62));   // coluna estreita: texto encolhe (com reticências)
+            int barW = Math.Max(20, util - txtW);
             int barH = Math.Max(6, cellBounds.Height / 5);
             RectangleF track = new RectangleF(cellBounds.X + pad, cellBounds.Y + (cellBounds.Height - barH) / 2f, barW, barH);
             using (GraphicsPath gp = Kit.Round(track, barH / 2f))
@@ -1053,6 +1073,7 @@ namespace SenhaAD
     public class SenhaCell : DataGridViewTextBoxCell
     {
         public static int Botao = 26;
+        static Font mono;
 
         // 0 = texto, 1 = copiar, 2 = olho (revelar/ocultar)
         public static int Zona(int x, int largura)
@@ -1110,8 +1131,9 @@ namespace SenhaAD
             }
             if (s.Revelado)
             {
-                using (Font mono = new Font("Consolas", cellStyle.Font.Size + 0.5f))
-                    TextRenderer.DrawText(g, s.Texto, mono, tr, Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                float tam = cellStyle.Font.Size + 0.5f;
+                if (mono == null || mono.Size != tam) { if (mono != null) mono.Dispose(); mono = new Font("Consolas", tam); }   // não cria fonte a cada pintura
+                TextRenderer.DrawText(g, s.Texto, mono, tr, Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
             else
             {
@@ -3480,6 +3502,19 @@ function Get-DicaAcao([int]$Zona, [bool]$Ativo) {
     }
 }
 
+function Set-AncorasHub {
+    # cada controle "gruda" nas bordas certas; as posições continuam vindo do Update-LayoutHub
+    $h = $script:Hub
+    $topoDir = [System.Windows.Forms.AnchorStyles]'Top, Right'
+    $topoLarg = [System.Windows.Forms.AnchorStyles]'Top, Left, Right'
+    $tudo = [System.Windows.Forms.AnchorStyles]'Top, Bottom, Left, Right'
+    $baixoLarg = [System.Windows.Forms.AnchorStyles]'Bottom, Left, Right'
+    foreach ($c in @($h.BotoesJanela) + @($h.NovaConta, $h.Engrenagem, $h.Atualizar, $h.Ferramentas, $h.Busca, $h.Filtro)) { if ($c) { $c.Anchor = $topoDir } }
+    foreach ($c in @($h.Titulo, $h.Sub, $h.Mensagem)) { if ($c) { $c.Anchor = $topoLarg } }
+    if ($h.Caixa) { $h.Caixa.Anchor = $tudo }
+    foreach ($c in @($h.Legenda, $h.Versao)) { if ($c) { $c.Anchor = $baixoLarg } }
+}
+
 function Set-ColunasCabem($Grade, [int]$Disponivel, [hashtable]$Quer, [string[]]$OrdemOcultar) {
     <#
       3.9: escolhe as colunas pela largura REAL da tabela (soma das larguras mínimas), e não por limites fixos.
@@ -3535,7 +3570,7 @@ function Update-LayoutHub {
         $h.Icone.Size = New-Object System.Drawing.Size((D 30), (D 30))
         $h.Icone.Location = & $ponto $P ($P - (D 2))
         $h.Titulo.Location = & $ponto ($P + (D 42)) ($P + (D 2))
-        $h.Titulo.Size = New-Object System.Drawing.Size([int][math]::Max((D 80), $h.NovaConta.Left - $h.Titulo.Left - (D 10)), $h.TituloAltura)
+        $h.Titulo.Size = New-Object System.Drawing.Size([int][math]::Max(0, $h.NovaConta.Left - $h.Titulo.Left - (D 10)), $h.TituloAltura)   # janela estreita: o título encolhe (com reticências) em vez de passar por baixo dos botões
         $y = [math]::Max($h.Titulo.Bottom, $h.Icone.Bottom) + (D 10)
 
         $h.Sub.Visible = -not $compacto
@@ -5410,7 +5445,7 @@ function Show-Hub {
 
     # Tamanho: o último usado (se ainda couber em algum monitor) ou proporcional à tela atual.
     $wa = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
-    $f.MinimumSize = New-Object System.Drawing.Size([math]::Min((D 540), $wa.Width - (D 20)), [math]::Min((D 580), $wa.Height - (D 20)))
+    $f.MinimumSize = New-Object System.Drawing.Size([math]::Min((D 440), $wa.Width - (D 20)), [math]::Min((D 580), $wa.Height - (D 20)))   # 3.13.4: mais estreita (antes 540)
     $geo = Get-GeometriaHub
     if ($geo) {
         $f.Bounds = $geo.Ret
@@ -5546,9 +5581,9 @@ function Show-Hub {
     $g.ClipboardCopyMode = 'Disable'   # Ctrl+C é tratado abaixo (copia a senha, não o texto da célula)
 
     $colMon = New-Object SenhaAD.ToggleColumn
-    $colMon.Name = 'Monitorar'; $colMon.HeaderText = 'Monitorar'; $colMon.FillWeight = 62; $colMon.ReadOnly = $true; $colMon.MinimumWidth = D 76
+    $colMon.Name = 'Monitorar'; $colMon.HeaderText = 'Monitorar'; $colMon.FillWeight = 62; $colMon.ReadOnly = $true; $colMon.MinimumWidth = D 60
     [void]$g.Columns.Add($colMon)
-    foreach ($def in @(@('Usuario', 'Usuário', 105, 90), @('Dominio', 'Domínio', 105, 90))) {
+    foreach ($def in @(@('Usuario', 'Usuário', 105, 80), @('Dominio', 'Domínio', 105, 90))) {
         $i = $g.Columns.Add($def[0], $def[1]); $g.Columns[$i].FillWeight = $def[2]; $g.Columns[$i].MinimumWidth = D $def[3]
         $g.Columns[$i].ReadOnly = $false   # edição direta: clique no usuário ou no domínio
     }
@@ -5562,7 +5597,7 @@ function Show-Hub {
         $i = $g.Columns.Add($def[0], $def[1]); $g.Columns[$i].FillWeight = $def[2]; $g.Columns[$i].MinimumWidth = D $def[3]; $g.Columns[$i].ReadOnly = $true
     }
     $colPro = New-Object SenhaAD.ProgressColumn
-    $colPro.Name = 'Validade'; $colPro.HeaderText = 'Validade restante'; $colPro.FillWeight = 175; $colPro.MinimumWidth = D 132; $colPro.ReadOnly = $true
+    $colPro.Name = 'Validade'; $colPro.HeaderText = 'Validade restante'; $colPro.FillWeight = 175; $colPro.MinimumWidth = D 112; $colPro.ReadOnly = $true
     [void]$g.Columns.Add($colPro)
     $i = $g.Columns.Add('Situacao', 'Situação'); $g.Columns[$i].FillWeight = 130; $g.Columns[$i].MinimumWidth = D 100; $g.Columns[$i].ReadOnly = $true
     [SenhaAD.AcoesCell]::Slot = D 30
@@ -5776,16 +5811,23 @@ function Show-Hub {
         Update-TabelaHub -Forcar
     })
 
-    # Redimensionamento fluido: durante o arraste, no máximo um layout a cada ~33 ms (30 quadros/s);
-    # o layout completo custa mais que um quadro de 16 ms, e acumular pedidos era o que "travava"
+    <#
+      Redimensionamento sem engasgos (3.13.4):
+        - durante o arraste, quem acompanha a borda é o próprio Windows (Anchor): botões do topo, busca,
+          tabela e rodapé se movem nativamente, sem rodar PowerShell a cada passo do mouse;
+        - o layout completo (quebra de textos, colunas que cabem) roda só quando o mouse para por ~120 ms
+          e ao soltar a borda;
+        - a janela fica sem cantos arredondados só enquanto a borda é arrastada.
+    #>
+    Set-AncorasHub
     $h.TimerLayout = New-Object System.Windows.Forms.Timer
-    $h.TimerLayout.Interval = 33
+    $h.TimerLayout.Interval = 120
     $h.TimerLayout.add_Tick({ $this.Stop(); Invoke-LayoutHub })
     $f.add_ResizeBegin({ $script:Hub.Redimensionando = $true })
     $f.add_ResizeEnd({ $hh = $script:Hub; $hh.Redimensionando = $false; $hh.TimerLayout.Stop(); Invoke-LayoutHub })
     $f.add_Resize({
         $hh = $script:Hub
-        if ($hh.Redimensionando) { if (-not $hh.TimerLayout.Enabled) { $hh.TimerLayout.Start() } }
+        if ($hh.Redimensionando) { $hh.TimerLayout.Stop(); $hh.TimerLayout.Start() }   # reinicia: só roda quando o mouse para
         else { Invoke-LayoutHub }   # maximizar/restaurar/miniatura: na hora
     })
     $f.add_FormClosing({
