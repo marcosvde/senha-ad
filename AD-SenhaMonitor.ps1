@@ -37,11 +37,21 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.15.0'
+$VersaoApp = '3.16.0'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.16.0' = @(
+        'Melhoria: na coluna Etiqueta, um clique mostra um menu para filtrar pela etiqueta da conta, trocar para outra já usada ou criar uma nova — sem precisar abrir a edição da conta.',
+        'Correção: a janela de atualização disponível podia ficar com os botões sobrepostos ao texto de progresso/erro durante o download. Agora o rodapé se reorganiza sozinho conforme o texto acima dele muda de tamanho.',
+        'Melhoria: a altura mínima do painel caiu de 580 para cerca de 300 — com poucas contas, dá para encolher a janela de verdade, sem sobrar espaço vazio preso por uma altura mínima alta.',
+        'Correção: o status de validade podia ficar desatualizado por até um dia se a senha fosse trocada por outra pessoa/sistema fora do programa no meio desse intervalo. A consulta ao AD agora é configurada em minutos (padrão: 30, antes era 1 dia) e o monitor de fundo verifica a cada 5 min.',
+        'Melhoria: os cartões da Central de notificações usam um único tom de fundo; lido/não lido se distinguem só pelo ponto colorido e pelo negrito — visual mais limpo, menos ruído.',
+        'Correção: abrir a troca de senha podia travar a janela por alguns segundos (ou mais, em VPN lenta ou AD fora do ar) enquanto a política de senha do domínio era lida. Agora essa leitura roda em segundo plano, com um aro girando ao lado do texto, e a janela continua respondendo.',
+        'Novo: no primeiro uso, o programa pede para escolher a proteção do cofre (senha mestra recomendada, ou só a proteção do Windows) em vez de nunca perguntar nada.',
+        'Melhoria: a senha mestra passa a ficar "lembrada" entre uma abertura e outra do programa (até um número de horas configurável em Proteção do cofre, padrão 8h; 0 desliga isso), em vez de ser pedida sempre que o painel é aberto. Continua bloqueando na hora ao travar o Windows (Win+L) ou minimizar o programa.'
+    )
     '3.15.0' = @(
         'Novo: "Conta Microsoft (Entra ID)" no menu ⋯. Mostra a conta Microsoft logada no Windows e como trocar a senha dela: se ela vem do AD e essa conta está no painel, a troca é feita por ela (Outlook e Teams acompanham em alguns minutos); senão, abre a página oficial da Microsoft para trocar ou redefinir a senha.',
         'Ao trocar a senha de uma conta do AD que também é a sua conta Microsoft, o aviso de sucesso lembra que a senha do Microsoft 365 muda junto.',
@@ -803,6 +813,22 @@ namespace SenhaAD
         protected override void Dispose(bool disposing) { if (disposing && cache != null) cache.Dispose(); base.Dispose(disposing); }
     }
 
+    // 3.16.0: aro girando — avisa que algo está carregando (ex.: política de senha do AD) sem travar a janela.
+    public class Spinner : Control
+    {
+        public float Angulo = 0f;
+        public Color Cor = Color.FromArgb(150, 150, 150);
+        public Spinner() { DoubleBuffered = true; SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true); TabStop = false; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+            float s = Math.Min(Width, Height) - 4, esp = Math.Max(2f, s * 0.14f);
+            RectangleF r = new RectangleF((Width - s) / 2f, (Height - s) / 2f, s, s);
+            using (Pen pFundo = new Pen(Color.FromArgb(50, Cor), esp)) g.DrawEllipse(pFundo, r);
+            using (Pen p = new Pen(Cor, esp)) { p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; g.DrawArc(p, r, Angulo, 100); }
+        }
+    }
+
     public class RoundPanel : Panel
     {
         public Color Fill = Color.FromArgb(58, 58, 58);
@@ -1504,7 +1530,7 @@ $PrefPadrao = [ordered]@{
     AtencaoDias       = 20   # ícone âmbar a partir de N dias restantes
     UrgenteDias       = 5    # ícone vermelho a partir de N dias restantes
     AdiarHoras        = 4    # "Lembrar mais tarde"
-    ConsultaDias      = 1    # frequência de consulta ao AD (dias)
+    ConsultaMinutos   = 30   # 3.16.0: frequência de consulta ao AD (minutos; era em dias — ficava horas desatualizado)
     Som               = 1    # tocar som nos avisos
     UsarVencimentoAD  = 0    # 1 = usa o vencimento calculado pelo próprio AD (msDS-UserPasswordExpiryTimeComputed)
 }
@@ -1799,6 +1825,45 @@ function Get-UltimaTrocaAD([string]$Servidor) {
     return $null
 }
 
+function Start-ConsultaPoliticaAD {
+    <#
+      3.16.0: Find-Controlador + Get-PoliticaSenha + Get-UltimaTrocaAD rodavam direto no add_Shown da janela de
+      troca — em VPN lenta ou AD fora do ar, a janela TRAVAVA (sem repintar) até cada consulta terminar ou
+      estourar o timeout do .NET (bem mais que alguns segundos). Agora rodam num runspace à parte (igual à busca
+      de atualização): a janela mostra o aro girando e continua respondendo; nada de senha cruza esse runspace.
+    #>
+    $nomes = 'Find-Controlador', 'Get-PoliticaSenha', 'Get-UltimaTrocaAD', 'Get-EntradaAD', 'Find-UsuarioNativo', 'ConvertTo-LdapSeguro'
+    $defs = [ordered]@{}
+    foreach ($n in $nomes) { $defs[$n] = (Get-Command $n -CommandType Function).Definition }
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param($Defs, $ConfigObj, $ModoADVal, $AlvoVal)
+        Add-Type -AssemblyName System.DirectoryServices, System.DirectoryServices.AccountManagement
+        foreach ($k in $Defs.Keys) { Set-Item -Path "Function:\$k" -Value ([scriptblock]::Create($Defs[$k])) -Force }
+        $Config = $ConfigObj; $script:ModoAD = $ModoADVal; $Alvo = $AlvoVal
+        $dc = Find-Controlador
+        $pol = Get-PoliticaSenha $dc
+        $ult = Get-UltimaTrocaAD $dc
+        return @{ Ok = $true; Dc = $dc; Politica = $pol; Ultima = $ult }
+    }).AddArgument($defs).AddArgument($Config).AddArgument($script:ModoAD).AddArgument($Alvo)
+    return @{ PS = $ps; Handle = $ps.BeginInvoke(); Inicio = Get-Date }
+}
+
+function Receive-ConsultaPoliticaAD($Busca) {
+    # $null enquanto não termina; depois, @{ Ok; Dc; Politica; Ultima } ou @{ Ok = $false; Erro }
+    if (-not $Busca) { return @{ Ok = $false; Erro = 'Nenhuma consulta em andamento.' } }
+    if (-not $Busca.Handle.IsCompleted) {
+        if (((Get-Date) - $Busca.Inicio).TotalSeconds -lt 25) { return $null }
+        try { $Busca.PS.Stop() } catch { }
+        $Busca.PS.Dispose()
+        return @{ Ok = $false; Erro = 'Tempo esgotado ao consultar o AD.' }
+    }
+    try { $r = @($Busca.PS.EndInvoke($Busca.Handle))[0] } catch { $r = @{ Ok = $false; Erro = $_.Exception.Message } }
+    finally { $Busca.PS.Dispose() }
+    if (-not $r) { $r = @{ Ok = $false; Erro = 'Resposta vazia.' } }
+    return $r
+}
+
 function Invoke-TrocaNativa([string]$Servidor, [System.Security.SecureString]$Atual, [System.Security.SecureString]$Nova) {
     # AccountManagement: troca com a senha atual (IADsUser.ChangePassword), sem -Reset e sem admin.
     $ctx = New-Object System.DirectoryServices.AccountManagement.PrincipalContext([System.DirectoryServices.AccountManagement.ContextType]::Domain, $Servidor)
@@ -1930,6 +1995,12 @@ function Set-InicioAutomatico([bool]$Ativo) {
 
 #region ============================ Helpers de UI ============================
 function Format-Dias([int]$d) { if ([math]::Abs($d) -eq 1) { "$d dia" } else { "$d dias" } }
+function Format-Minutos([int]$m) {
+    if ($m -lt 60) { return "$m min" }
+    $h = [math]::Floor($m / 60.0); $r = $m % 60
+    $txtH = if ($h -eq 1) { '1 hora' } else { "$h horas" }
+    if ($r -eq 0) { return $txtH } else { return "$txtH $r min" }
+}
 
 $script:CacheMedidas = @{}
 function Set-TextoRotulo($Rotulo, [string]$Texto, [int]$Larg) {
@@ -2311,9 +2382,17 @@ function Show-TrocaSenha {
         $caixa.Controls.Add($l); $linhas += $l
         $yy = $l.Bottom + (D 1)
     }
-    $info = New-Rotulo 'Lendo a política de senha do domínio...' (D 12) ($yy + (D 4)) ($Larg - (D 24)) 8.5 'Regular' $Cor.Suave
+    $info = New-Rotulo 'Lendo a política de senha do domínio...' (D 12) ($yy + (D 4)) ($Larg - (D 24) - (D 20)) 8.5 'Regular' $Cor.Suave
     $info.BackColor = $Cor.Cartao
     $caixa.Controls.Add($info)
+    # 3.16.0: aro girando enquanto a política é lida num runspace à parte — ver Start-ConsultaPoliticaAD.
+    $spin = New-Object SenhaAD.Spinner
+    $spin.Size = New-Object System.Drawing.Size((D 14), (D 14))
+    $spin.Location = New-Object System.Drawing.Point(($Larg - (D 26)), ($info.Top + (D 1)))
+    $spin.BackColor = $Cor.Cartao
+    $spin.Cor = $Cor.Suave
+    $spin.Visible = $true
+    $caixa.Controls.Add($spin)
     $caixa.Height = $info.Bottom + (D 10)
     $f.Controls.Add($caixa)
 
@@ -2330,6 +2409,7 @@ function Show-TrocaSenha {
         Form = $f; Atual = $c1.Caixa; Nova = $c2.Caixa; Conf = $c3.Caixa; Status = $status; Larg = $Larg; Ok = $bOk; Cancelar = $bCancelar
         Sucesso = $false; Margem = $P; Linhas = $linhas; Info = $info; Caixa = $caixa; Politica = $null; NomeExib = ''; Bloqueio = $false
         Gerar = $bGerar; Copiar = $bCopiar; Mostrar = $chk; Area = $null
+        Spinner = $spin; Busca = $null; TimerPolitica = $null
     }
     $script:Troca.Posicionar = {
         $t = $script:Troca
@@ -2433,32 +2513,46 @@ function Show-TrocaSenha {
     $f.add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $this.Close() } })
     $f.add_Shown({
         [SenhaAD.Kit]::ProtegerCaptura($this.Handle, $true); $this.Activate(); $script:Troca.Atual.Focus()
-        [System.Windows.Forms.Application]::DoEvents()
-        # Política e nome de exibição: lidos ao abrir, para o checklist seguir as regras reais do domínio
+        # 3.16.0: política e nome de exibição lidos num runspace à parte — em VPN lenta ou AD fora do ar,
+        # isso travava a janela inteira (Find-Controlador/Get-PoliticaSenha eram síncronos no add_Shown).
+        # Agora a janela segue respondendo e o aro ao lado do texto mostra que a leitura está em andamento.
         $t = $script:Troca
-        $this.Cursor = [System.Windows.Forms.Cursors]::AppStarting
-        $dc = Find-Controlador
-        $t.Politica = Get-PoliticaSenha $dc
         $t.NomeExib = Get-NomeExibicao
-        $txt = @()
-        if ($t.Politica) {
-            $txt += "Histórico: não repetir as últimas $($t.Politica.Historico) senhas (o AD confere ao trocar)."
-            $ult = Get-UltimaTrocaAD $dc
-            if ($ult -and $t.Politica.IdadeMinima.TotalSeconds -gt 0) {
-                $libera = $ult + $t.Politica.IdadeMinima
-                if ((Get-Date) -lt $libera) { $t.Bloqueio = $true; $txt += "Idade mínima: só poderá trocar a partir de $($libera.ToString("dd/MM 'às' HH:mm"))." }
-            }
-            if (-not $t.Politica.Especifica) { $txt += 'Regras da política padrão do domínio.' }
-        } else { $txt += 'Não foi possível ler a política do domínio; usando regras usuais (8+ caracteres e complexidade).' }
-        $t.Info.ForeColor = if ($t.Bloqueio) { $Cor.Erro } else { $Cor.Suave }
-        Set-TextoRotulo $t.Info ($txt -join ' ') ($t.Larg - (D 24))
-        & $t.Posicionar
-        Update-ChecklistTroca
-        $this.Cursor = [System.Windows.Forms.Cursors]::Default
+        $t.Busca = Start-ConsultaPoliticaAD
+        $tmPol = New-Object System.Windows.Forms.Timer
+        $tmPol.Interval = 120
+        $tmPol.add_Tick({
+            $t = $script:Troca
+            if (-not $t -or -not $t.Spinner) { $this.Stop(); $this.Dispose(); return }
+            $t.Spinner.Angulo = ($t.Spinner.Angulo + 30) % 360
+            $t.Spinner.Invalidate()
+            $r = Receive-ConsultaPoliticaAD $t.Busca
+            if ($null -eq $r) { return }
+            $this.Stop(); $this.Dispose(); $t.TimerPolitica = $null
+            $t.Spinner.Visible = $false
+            $txt = @()
+            if ($r.Ok -and $r.Politica) {
+                $t.Politica = $r.Politica
+                $txt += "Histórico: não repetir as últimas $($t.Politica.Historico) senhas (o AD confere ao trocar)."
+                if ($r.Ultima -and $t.Politica.IdadeMinima.TotalSeconds -gt 0) {
+                    $libera = $r.Ultima + $t.Politica.IdadeMinima
+                    if ((Get-Date) -lt $libera) { $t.Bloqueio = $true; $txt += "Idade mínima: só poderá trocar a partir de $($libera.ToString("dd/MM 'às' HH:mm"))." }
+                }
+                if (-not $t.Politica.Especifica) { $txt += 'Regras da política padrão do domínio.' }
+            } else { $txt += 'Não foi possível ler a política do domínio; usando regras usuais (8+ caracteres e complexidade).' }
+            $t.Info.ForeColor = if ($t.Bloqueio) { $Cor.Erro } else { $Cor.Suave }
+            Set-TextoRotulo $t.Info ($txt -join ' ') ($t.Larg - (D 24) - (D 20))
+            & $t.Posicionar
+            Update-ChecklistTroca
+        })
+        $t.TimerPolitica = $tmPol
+        $tmPol.Start()
     })
     [void]$f.ShowDialog()
     $tmLimpa.Stop(); $tmLimpa.Dispose()
     $t = $script:Troca
+    if ($t.TimerPolitica) { $t.TimerPolitica.Stop(); $t.TimerPolitica.Dispose() }
+    if ($t.Busca -and -not $t.Busca.Handle.IsCompleted) { try { $t.Busca.PS.Stop() } catch { }; try { $t.Busca.PS.Dispose() } catch { } }
     if ($t.Area) { try { if ((Get-HashTexto ([System.Windows.Forms.Clipboard]::GetText())) -eq $t.Area.Hash) { [System.Windows.Forms.Clipboard]::Clear() } } catch { } }
     $ok = $t.Sucesso
     $f.Dispose()
@@ -2519,7 +2613,7 @@ function Update-PreviaConfig {
     if ($marcos.Count) { $partes += "com $(($marcos -join ', ')) dias restantes" }
     if ($p.DiarioUltimosDias -gt 0) { $partes += "diariamente nos últimos $(Format-Dias $p.DiarioUltimosDias)" }
     $txt = if ($partes.Count) { 'Você será avisado ' + ($partes -join ' e ') + '.' } else { 'Nenhum aviso automático configurado (apenas o ícone da bandeja).' }
-    $txt += " O AD é consultado ao iniciar e a cada $(Format-Dias $p.ConsultaDias)."
+    $txt += " O AD é consultado ao iniciar e a cada $(Format-Minutos $p.ConsultaMinutos)."
     $txt += " Ícone âmbar com $($p.AtencaoDias) dias ou menos; vermelho com $($p.UrgenteDias) ou menos."
     if ($p.UrgenteDias -gt $p.AtencaoDias) { $txt += ' (O limite vermelho deve ser menor ou igual ao âmbar.)' }
     if ($p.UsarVencimentoAD) { $txt += " Vencimento: o informado pelo AD; a regra de $($p.ValidadeDias) dias fica só como referência." }
@@ -2554,7 +2648,7 @@ function Show-Configuracoes {
         @{ Chave = 'AtencaoDias';       Texto = 'Âmbar a partir de (dias restantes)';    Min = 0; Max = 90; Nivel = 2 }
         @{ Chave = 'UrgenteDias';       Texto = 'Vermelho a partir de (dias restantes)'; Min = 0; Max = 30; Nivel = 3 }
         @{ Secao = 'Funcionamento' }
-        @{ Chave = 'ConsultaDias';      Texto = 'Consultar o AD a cada (dias)';          Min = 1; Max = 30 }
+        @{ Chave = 'ConsultaMinutos';   Texto = 'Consultar o AD a cada (minutos)';       Min = 5; Max = 720 }
     )
     foreach ($ln in $linhas) {
         if ($ln.Secao) {
@@ -2751,6 +2845,31 @@ function Add-MenuEtiqueta($Menu, [string]$Id) {
     })
     if ($c.Etiqueta) { $sem = $sub.DropDownItems.Add('Remover etiqueta'); $sem.Tag = $Id; $sem.add_Click({ Set-EtiquetaConta $this.Tag '' }) }
     [void]$Menu.Items.Add($sub)
+}
+
+function Show-MenuEtiquetaLinha([string]$Id) {
+    <# 3.16.0: clique na própria coluna Etiqueta — navegar pela etiqueta atual, trocar para outra ou criar nova. #>
+    $c = Get-Conta $Id
+    if (-not $c) { return }
+    $m = New-Object System.Windows.Forms.ContextMenuStrip
+    if ($c.Etiqueta) {
+        $nav = $m.Items.Add("Ver todas com ""$($c.Etiqueta)"""); $nav.Image = New-ImagemCor (Get-CorEtiqueta $c.Etiqueta)
+        $nav.Font = New-Object System.Drawing.Font($nav.Font, [System.Drawing.FontStyle]::Bold)
+        $nav.add_Click({ Set-FiltroEtiqueta $c.Etiqueta }.GetNewClosure())
+        [void]$m.Items.Add('-')
+    }
+    foreach ($e in @(Get-Etiquetas | Where-Object { $_ -ne $c.Etiqueta })) {
+        $it = $m.Items.Add($e); $it.Image = New-ImagemCor (Get-CorEtiqueta $e); $it.Tag = $e
+        $it.add_Click({ Set-EtiquetaConta $Id $this.Tag }.GetNewClosure())
+    }
+    if ($m.Items.Count -gt 0 -and (Get-Etiquetas | Where-Object { $_ -ne $c.Etiqueta }).Count -gt 0) { [void]$m.Items.Add('-') }
+    $nova = $m.Items.Add('Nova etiqueta…')
+    $nova.add_Click({
+        $v = Show-EntradaTexto 'Nova etiqueta' 'Nome da etiqueta (ex.: pessoal, serviço, admin):' '' 'Aplicar'
+        if ($v -and $v.Trim()) { Set-EtiquetaConta $Id $v }
+    }.GetNewClosure())
+    if ($c.Etiqueta) { $sem = $m.Items.Add('Remover etiqueta'); $sem.add_Click({ Set-EtiquetaConta $Id '' }.GetNewClosure()) }
+    $m.Show([System.Windows.Forms.Cursor]::Position)
 }
 
 function Show-MenuFiltroEtiqueta {
@@ -4004,11 +4123,12 @@ $script:Cofre = @{ Chave = $null; AbertoAte = [datetime]::MinValue; Falhas = 0; 
 
 function Get-ConfigCofre {
     $k = Join-Path $ChaveReg 'Cofre'
-    $c = @{ Modo = 'Windows'; BloqueioMin = 5; Sal = $null; Verificador = $null; Iteracoes = $IteracoesCofre }
+    $c = @{ Modo = 'Windows'; BloqueioMin = 5; LembrarHoras = 8; Sal = $null; Verificador = $null; Iteracoes = $IteracoesCofre }
     if (Test-Path $k) {
         $p = Get-ItemProperty $k
         if ($p.Modo -in 'Windows', 'Hello', 'Mestra') { $c.Modo = [string]$p.Modo }
         if ($p.BloqueioMin) { $c.BloqueioMin = [int]$p.BloqueioMin }
+        if ($null -ne $p.LembrarHoras) { $c.LembrarHoras = [int]$p.LembrarHoras }
         if ($p.Sal) { $c.Sal = [string]$p.Sal }
         if ($p.Verificador) { $c.Verificador = [string]$p.Verificador }
         if ($p.Iteracoes) { $c.Iteracoes = [int]$p.Iteracoes }
@@ -4046,6 +4166,44 @@ function Test-ChaveCofre([byte[]]$Chave) {
     try { return ([System.Text.Encoding]::UTF8.GetString([SenhaAD.Cripto]::Abrir($Chave, $cfg.Verificador)) -eq 'SenhaAD-cofre-ok') } catch { return $false }
 }
 
+$script:EntropiaCacheCofre = [System.Text.Encoding]::UTF8.GetBytes('SenhaAD-cache-chave-mestra-v1')
+
+function Save-CacheChaveCofre([byte[]]$Chave, [int]$Horas) {
+    <#
+      3.16.0: lembrar a chave mestra entre aberturas do programa (não só dentro da mesma sessão), para não pedir
+      a senha "toda vez que entro no programa" — só quando algo de fato indica risco (ver Clear-CacheChaveCofre).
+      Protegida com DPAPI (CurrentUser): só é lida por um processo rodando com a sua conta do Windows.
+    #>
+    $k = Join-Path $ChaveReg 'Cofre'
+    if ($Horas -le 0) { Clear-CacheChaveCofre; return }
+    try {
+        $cifra = [Convert]::ToBase64String([System.Security.Cryptography.ProtectedData]::Protect($Chave, $script:EntropiaCacheCofre, 'CurrentUser'))
+        Set-ItemProperty $k -Name ChaveCache -Value $cifra
+        Set-ItemProperty $k -Name ChaveCacheAte -Value ((Get-Date).AddHours($Horas).ToString('o'))
+    } catch { Write-Log ('Não foi possível lembrar a chave do cofre: ' + (Format-ErroLog $_)) 'AVISO' }
+}
+
+function Get-CacheChaveCofre {
+    $k = Join-Path $ChaveReg 'Cofre'
+    if (-not (Test-Path $k)) { return $null }
+    $p = Get-ItemProperty $k
+    if (-not $p.ChaveCache -or -not $p.ChaveCacheAte) { return $null }
+    try { if ((Get-Date) -ge [datetime]::Parse([string]$p.ChaveCacheAte, $null, [System.Globalization.DateTimeStyles]::RoundtripKind)) { Clear-CacheChaveCofre; return $null } }
+    catch { Clear-CacheChaveCofre; return $null }
+    try {
+        $kb = [System.Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String([string]$p.ChaveCache), $script:EntropiaCacheCofre, 'CurrentUser')
+        if (Test-ChaveCofre $kb) { return $kb }
+        [Array]::Clear($kb, 0, $kb.Length)
+    } catch { }
+    Clear-CacheChaveCofre
+    return $null
+}
+
+function Clear-CacheChaveCofre {
+    $k = Join-Path $ChaveReg 'Cofre'
+    Remove-ItemProperty $k -Name ChaveCache, ChaveCacheAte -ErrorAction SilentlyContinue
+}
+
 function Invoke-WindowsHello([string]$Mensagem) {
     try {
         Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -4073,6 +4231,16 @@ function Unlock-Cofre([string]$Motivo) {
     if ($modo -eq 'Windows') { return $true }
     $cfg = Get-ConfigCofre
     if (Test-CofreAberto) { $script:Cofre.AbertoAte = (Get-Date).AddMinutes($cfg.BloqueioMin); return $true }
+    if ($modo -eq 'Mestra' -and -not $script:Cofre.Chave) {
+        $kb = Get-CacheChaveCofre
+        if ($kb) {
+            $script:Cofre.Chave = $kb
+            $script:Cofre.AbertoAte = (Get-Date).AddMinutes($cfg.BloqueioMin)
+            Write-Log "Cofre desbloqueado automaticamente (chave lembrada) para: $Motivo"
+            Move-SenhasPendentes
+            return $true
+        }
+    }
     if ((Get-Date) -lt $script:Cofre.EsperaAte) {
         [void](Show-Confirmacao 'Cofre bloqueado' "Muitas tentativas incorretas. Tente de novo em $([int]($script:Cofre.EsperaAte - (Get-Date)).TotalSeconds) segundos." 3 'OK' -SemCancelar)
         return $false
@@ -4101,7 +4269,7 @@ function Unlock-Cofre([string]$Motivo) {
                 [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
                 $k = [SenhaAD.Cripto]::Derivar($s, [Convert]::FromBase64String($cfg.Sal), $cfg.Iteracoes)
                 $s = $null
-                if (Test-ChaveCofre $k) { $script:Cofre.Chave = $k; $ok = $true }
+                if (Test-ChaveCofre $k) { $script:Cofre.Chave = $k; $ok = $true; Save-CacheChaveCofre $k $cfg.LembrarHoras }
                 else {
                     [Array]::Clear($k, 0, $k.Length)
                     $script:Cofre.Falhas++
@@ -4123,10 +4291,16 @@ function Unlock-Cofre([string]$Motivo) {
     return $ok
 }
 
-function Lock-Cofre([string]$Motivo = 'manual') {
+function Lock-Cofre([string]$Motivo = 'manual', [switch]$ManterLembranca) {
+    <#
+      3.16.0: $ManterLembranca mantém a chave lembrada em disco (ver Save-CacheChaveCofre) — usado só ao fechar o
+      painel normalmente, para reabrir sem pedir a senha de novo. Qualquer gatilho de risco (bloquear o Windows,
+      minimizar, "Bloquear o cofre agora") chama sem isso e apaga a lembrança também.
+    #>
     $estava = ($script:Cofre.Chave -or $script:Cofre.AbertoAte -gt (Get-Date))
     if ($script:Cofre.Chave) { [Array]::Clear($script:Cofre.Chave, 0, $script:Cofre.Chave.Length); $script:Cofre.Chave = $null }
     $script:Cofre.AbertoAte = [datetime]::MinValue
+    if (-not $ManterLembranca) { try { Clear-CacheChaveCofre } catch { } }
     $h = $script:Hub
     if ($h -and $h.Reveladas -and $h.Reveladas.Count) {
         $h.Reveladas.Clear()
@@ -4350,8 +4524,14 @@ function Show-ProtecaoCofre {
     $f.Controls.Add($rot)
     $passo = New-Passo 1 60 $cfg.BloqueioMin ($W - $P - (D 116)) ($y + (D 2))
     $f.Controls.Add($passo)
-    $y = $passo.Bottom + (D 6)
-    $obs = New-Rotulo 'O cofre também se bloqueia quando você bloqueia o Windows (Win+L) e ao fechar o painel.' $P $y $Larg 8.75 'Regular' $Cor.Suave
+    $y = $passo.Bottom + (D 10)
+    # 3.16.0: quanto tempo a senha mestra fica "lembrada" entre uma abertura e outra do programa.
+    $rot2 = New-Rotulo 'Lembrar a senha mestra entre aberturas (horas)' $P ($y + (D 8)) ($Larg - (D 130)) 9.75 'Regular' $Cor.Texto
+    $f.Controls.Add($rot2)
+    $passoLembrar = New-Passo 0 24 $cfg.LembrarHoras ($W - $P - (D 116)) ($y + (D 2))
+    $f.Controls.Add($passoLembrar)
+    $y = $passoLembrar.Bottom + (D 6)
+    $obs = New-Rotulo 'O cofre se bloqueia na hora quando você bloqueia o Windows (Win+L) ou minimiza o programa; fechar e reabrir o painel não pede a senha de novo dentro do tempo acima (0 = sempre pedir).' $P $y $Larg 8.75 'Regular' $Cor.Suave
     $f.Controls.Add($obs)
     $y = $obs.Bottom + (D 14)
     $bTrocar = $null
@@ -4366,7 +4546,7 @@ function Show-ProtecaoCofre {
     $f.Controls.AddRange(@($bNao, $bSim))
     $f.Height = $bSim.Bottom + $P
     Set-Centro $f
-    $script:Prot = @{ Toggles = $toggles; Passo = $passo; Mudando = $false; Salvo = $false }
+    $script:Prot = @{ Toggles = $toggles; Passo = $passo; PassoLembrar = $passoLembrar; Mudando = $false; Salvo = $false }
     foreach ($t in $toggles) {
         $t.add_CheckedChanged({
             $pr = $script:Prot
@@ -4382,7 +4562,8 @@ function Show-ProtecaoCofre {
         $pr = $script:Prot
         $novo = ($pr.Toggles | Where-Object { $_.Checked } | Select-Object -First 1).Tag
         $fm = $this.FindForm()
-        Save-ConfigCofre @{ BloqueioMin = [int]$pr.Passo.Tag.Valor }
+        Save-ConfigCofre @{ BloqueioMin = [int]$pr.Passo.Tag.Valor; LembrarHoras = [int]$pr.PassoLembrar.Tag.Valor }
+        if ([int]$pr.PassoLembrar.Tag.Valor -le 0) { Clear-CacheChaveCofre }
         $fm.TopMost = $false   # os diálogos de senha/Windows Hello aparecem por cima
         if (Set-ModoCofre $novo) { $pr.Salvo = $true; $fm.Close() } else { $fm.TopMost = $true }
     })
@@ -4392,6 +4573,34 @@ function Show-ProtecaoCofre {
     $f.Dispose()
     $r = $script:Prot.Salvo; $script:Prot = $null
     return $r
+}
+
+function Show-ExigirSenhaMestra {
+    <#
+      3.16.0: primeira vez que o cofre é usado (a chave 'Cofre' nunca existiu no registro) — em vez de ficar sempre
+      no modo "Somente o Windows" sem nunca perguntar nada, o programa pede para decidir a proteção agora, com a
+      senha mestra em destaque. Sem botão de fechar nem Escape: é preciso escolher uma das duas opções.
+    #>
+    $W = D 440; $P = D 24; $Larg = $W - 2 * $P
+    $f = New-Object SenhaAD.DarkForm
+    $f.Radius = D 14; $f.Width = $W; $f.TopMost = $true; $f.ShowInTaskbar = $true; $f.Text = 'Proteja suas senhas'
+    $f.Controls.Add((New-Icone 1 $P ($P - (D 2))))
+    $tit = New-Rotulo 'Proteja suas senhas' ($P + (D 38)) ($P + (D 1)) ($Larg - (D 38)) 11.25 'Bold' $Cor.Titulo
+    $f.Controls.Add($tit)
+    $sub = New-Rotulo 'Antes de guardar a primeira senha, escolha a proteção do cofre. Recomendado: senha mestra — cifra tudo com uma chave que nem outro programa rodando com a sua conta do Windows consegue ler. Dá para mudar depois em Configurações > Proteção do cofre.' $P ($tit.Bottom + (D 12)) $Larg 9.5 'Regular' $Cor.Texto
+    $f.Controls.Add($sub)
+    $y = $sub.Bottom + (D 16)
+    $bMestra = New-Botao 'Criar senha mestra (recomendado)' $P $y $Larg -Primario
+    $f.Controls.Add($bMestra); $y = $bMestra.Bottom + (D 8)
+    $bWindows = New-Botao 'Usar somente a proteção do Windows' $P $y $Larg
+    $f.Controls.Add($bWindows); $y = $bWindows.Bottom + (D 14)
+    $f.Height = $y + $P
+    Set-Centro $f
+    $bMestra.add_Click({ if (Set-ModoCofre 'Mestra') { $this.FindForm().Close() } })
+    $bWindows.add_Click({ Save-ConfigCofre @{ Modo = 'Windows' }; $this.FindForm().Close() })
+    $f.add_Shown({ $this.Activate() })
+    [void]$f.ShowDialog()
+    $f.Dispose()
 }
 #endregion
 
@@ -4843,7 +5052,7 @@ function Show-CentralNotificacoes {
     foreach ($n in @($lista | Select-Object -First 60)) {
         $linha = New-Object SenhaAD.RoundPanel
         $linha.Radius = D 8; $linha.BackColor = $f.BackColor
-        $linha.Fill = $(if ($n.Lida) { [System.Drawing.Color]::FromArgb(48, 48, 48) } else { [System.Drawing.Color]::FromArgb(58, 58, 62) })
+        $linha.Fill = [System.Drawing.Color]::FromArgb(45, 45, 45)   # 3.16.0: um só tom; lido/não lido se distinguem só pelo ponto e pelo negrito (menos ruído visual)
         $ic = New-Object System.Windows.Forms.PictureBox
         $ic.Size = New-Object System.Drawing.Size((D 20), (D 20)); $ic.Location = New-Object System.Drawing.Point((D 10), (D 10))
         $ic.SizeMode = 'Zoom'; $ic.BackColor = $linha.Fill
@@ -5389,13 +5598,11 @@ function Show-AtualizacaoDisponivel($Manifesto, [string]$Canal, [string]$Origem 
     $estado = New-Rotulo ' ' $P ($aviso.Bottom + (D 6)) $Larg 9 'Regular' $Cor.Texto
     $estado.Visible = $false
     $f.Controls.AddRange(@($aviso, $estado))
-    $y = $aviso.Bottom + (D 16)
     $meia = [int](($Larg - (D 10)) / 2)
-    $bDepois = New-Botao 'Na próxima inicialização' $P $y $meia
-    $bAgora = New-Botao 'Atualizar agora' ($P + $meia + (D 10)) $y $meia -Primario
+    $bDepois = New-Botao 'Na próxima inicialização' $P 0 $meia
+    $bAgora = New-Botao 'Atualizar agora' ($P + $meia + (D 10)) 0 $meia -Primario
     $lnk = New-Object System.Windows.Forms.FlowLayoutPanel
     $lnk.BackColor = $f.BackColor; $lnk.AutoSize = $true; $lnk.WrapContents = $false
-    $lnk.Location = New-Object System.Drawing.Point($P, ($bAgora.Bottom + (D 14)))
     $novoLink = {
         param($Texto, $Acao)
         $l = New-Object System.Windows.Forms.Label
@@ -5410,20 +5617,36 @@ function Show-AtualizacaoDisponivel($Manifesto, [string]$Canal, [string]$Origem 
     $lnk.Controls.Add((& $novoLink 'Lembrar amanhã' 'Adiar'))
     $lnk.Controls.Add((& $novoLink 'Pular esta versão' 'Pular'))
     $f.Controls.AddRange(@($bDepois, $bAgora, $lnk))
-    $f.Height = $bAgora.Bottom + (D 14) + (D 22) + $P
 
     $script:DlgAtu = @{ Form = $f; Manifesto = $Manifesto; Canal = $Canal; Resultado = ''; Escolha = ''; Busca = $null; Zip = ''
-                        Agora = $bAgora; Depois = $bDepois; Links = $lnk; Estado = $estado; Larg = $Larg; Timer = $null }
+                        Agora = $bAgora; Depois = $bDepois; Links = $lnk; Estado = $estado; Aviso = $aviso; P = $P; Larg = $Larg; Timer = $null }
+    # 3.16.0: o rodapé (botões + links) é reposicionado a partir da altura REAL do texto de estado, em vez de um
+    # Y fixo calculado uma única vez. Antes, quando o texto de "Baixando…"/erro aparecia ou crescia, ele ficava
+    # por cima do botão "Atualizar agora" (layout quebrado). Chamado sempre que Estado muda de texto ou visibilidade.
+    $reposicionar = {
+        $k = $script:DlgAtu; $f2 = $k.Form
+        $f2.SuspendLayout()
+        $baseY = if ($k.Estado.Visible) { $k.Estado.Bottom } else { $k.Aviso.Bottom }
+        $y = $baseY + (D 16)
+        $k.Depois.Top = $y; $k.Agora.Top = $y
+        $k.Links.Visible = $k.Agora.Enabled
+        $k.Links.Location = New-Object System.Drawing.Point($k.P, ($k.Agora.Bottom + (D 14)))
+        $rodape = if ($k.Links.Visible) { $k.Links.Bottom } else { $k.Agora.Bottom }
+        $f2.Height = $rodape + (D 22) + $k.P
+        $f2.ResumeLayout()
+    }
+    $script:DlgAtu.Reposicionar = $reposicionar
+    & $reposicionar
     $timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 500
     $script:DlgAtu.Timer = $timer
     $timer.add_Tick({
         $k = $script:DlgAtu
         $r = Receive-BuscaAtualizacao $k.Busca
-        if ($null -eq $r) { $s = [int]((Get-Date) - $k.Busca.Inicio).TotalSeconds; Set-TextoRotulo $k.Estado "Baixando a versão $($k.Manifesto.Versao)…  $s s" $k.Larg; return }
+        if ($null -eq $r) { $s = [int]((Get-Date) - $k.Busca.Inicio).TotalSeconds; Set-TextoRotulo $k.Estado "Baixando a versão $($k.Manifesto.Versao)…  $s s" $k.Larg; & $k.Reposicionar; return }
         $this.Stop()
         try {
             if (-not $r.Ok) { throw $r.Erro }
-            Set-TextoRotulo $k.Estado 'Conferindo o pacote (SHA-256)…' $k.Larg; $k.Estado.Refresh()
+            Set-TextoRotulo $k.Estado 'Conferindo o pacote (SHA-256)…' $k.Larg; & $k.Reposicionar; $k.Estado.Refresh()
             [void](Save-PacoteBaixado $k.Zip $k.Manifesto)
             $k.Resultado = $k.Escolha
             $k.Form.Close()
@@ -5432,6 +5655,7 @@ function Show-AtualizacaoDisponivel($Manifesto, [string]$Canal, [string]$Origem 
             $k.Estado.ForeColor = $Cor.Erro
             Set-TextoRotulo $k.Estado ("Não foi possível baixar a atualização: $($_.Exception.Message)") $k.Larg
             $k.Agora.Enabled = $true; $k.Depois.Enabled = $true; $k.Agora.Text = 'Tentar de novo'
+            & $k.Reposicionar
         }
     })
     $iniciarDownload = {
@@ -5440,9 +5664,10 @@ function Show-AtualizacaoDisponivel($Manifesto, [string]$Canal, [string]$Origem 
         $k.Escolha = $Escolha
         $pend = Get-AtualizacaoPendenteSegura
         if ($pend -and $pend.Versao -eq [string]$k.Manifesto.Versao) { $k.Resultado = $Escolha; $k.Form.Close(); return }   # já baixada
-        $k.Agora.Enabled = $false; $k.Depois.Enabled = $false; $k.Links.Visible = $false
+        $k.Agora.Enabled = $false; $k.Depois.Enabled = $false
         $k.Estado.Visible = $true; $k.Estado.ForeColor = $Cor.Texto
         Set-TextoRotulo $k.Estado 'Conectando ao canal…' $k.Larg
+        & $k.Reposicionar
         if (-not (Test-Path $DirAtualizacoes)) { New-Item -ItemType Directory $DirAtualizacoes -Force | Out-Null }
         $k.Zip = Join-Path $DirAtualizacoes ([string]$k.Manifesto.Pacote)
         $k.Busca = Start-BuscaAtualizacao $k.Canal 'Pacote' ([string]$k.Manifesto.Pacote) $k.Zip
@@ -6460,7 +6685,9 @@ function Show-Hub {
 
     # Tamanho: o último usado (se ainda couber em algum monitor) ou proporcional à tela atual.
     $wa = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
-    $f.MinimumSize = New-Object System.Drawing.Size([math]::Min((D 440), $wa.Width - (D 20)), [math]::Min((D 580), $wa.Height - (D 20)))   # 3.13.4: mais estreita (antes 540)
+    # 3.16.0: altura mínima bem menor (antes 580) — com poucas contas, o usuário consegue encolher a janela
+    # de verdade, em vez de ficar preso a uma altura fixa com espaço vazio sobrando abaixo da tabela.
+    $f.MinimumSize = New-Object System.Drawing.Size([math]::Min((D 440), $wa.Width - (D 20)), [math]::Min((D 300), $wa.Height - (D 20)))
     $geo = Get-GeometriaHub
     if ($geo) {
         $f.Bounds = $geo.Ret
@@ -6737,7 +6964,9 @@ function Show-Hub {
         if ($this.Columns[$_.ColumnIndex].Name -eq 'Senha') {
             $zona = [SenhaAD.SenhaCell]::Zona($_.X, $this.Columns[$_.ColumnIndex].Width)
             if ($zona -gt 0) { Invoke-CliqueSenha $id $zona }
+            return
         }
+        if ($this.Columns[$_.ColumnIndex].Name -eq 'Etiqueta') { Show-MenuEtiquetaLinha $id }
     })
     $g.add_CellMouseMove({
         $ev = $_
@@ -6747,6 +6976,7 @@ function Show-Hub {
             $nome = $this.Columns[$ev.ColumnIndex].Name
             if ($nome -eq 'Senha') { if ([SenhaAD.SenhaCell]::Zona($ev.X, $this.Columns[$ev.ColumnIndex].Width) -gt 0) { $cur = [System.Windows.Forms.Cursors]::Hand } }
             elseif ($nome -eq 'Monitorar') { $cur = [System.Windows.Forms.Cursors]::Hand }
+            elseif ($nome -eq 'Etiqueta') { $cur = [System.Windows.Forms.Cursors]::Hand }
             elseif ($nome -eq 'Acoes') { $hz = [SenhaAD.AcoesCell]::Zona($ev.X, $this.Columns[$ev.ColumnIndex].Width); if ($hz -gt 0) { $cur = [System.Windows.Forms.Cursors]::Hand; $hl = $ev.RowIndex } }
             elseif ($nome -in 'Usuario', 'Dominio' -and -not $script:Hub.Mini) { $cur = [System.Windows.Forms.Cursors]::IBeam }
         }
@@ -6773,6 +7003,7 @@ function Show-Hub {
             $ac = $this.Rows[$_.RowIndex].Cells[$_.ColumnIndex].Value
             $_.ToolTipText = Get-DicaAcao ([SenhaAD.AcoesCell]::HoverZona) ([bool]$ac.Ativo) ([bool]$ac.Microsoft)
         } elseif ($nome -in 'Usuario', 'Dominio' -and -not $script:Hub.Mini) { $_.ToolTipText = 'Clique para editar (Enter confirma, Esc cancela)' }
+        elseif ($nome -eq 'Etiqueta') { $_.ToolTipText = 'Clique para filtrar, trocar ou criar uma etiqueta' }
         elseif ($nome -eq 'Vencimento') { $id = $this.Rows[$_.RowIndex].Tag; if ($script:Hub.DicasVenc -and $script:Hub.DicasVenc.ContainsKey($id)) { $_.ToolTipText = $script:Hub.DicasVenc[$id] } }
         elseif ($nome -eq 'Situacao') {
             $contaDica = Get-Conta $this.Rows[$_.RowIndex].Tag
@@ -6886,6 +7117,10 @@ function Show-Hub {
     $f.add_ResizeEnd({ $hh = $script:Hub; $hh.Redimensionando = $false; $hh.TimerLayout.Stop(); Invoke-LayoutHub })
     $f.add_Resize({
         $hh = $script:Hub
+        # 3.16.0: minimizar para a barra de tarefas bloqueia o cofre (gatilho de risco, igual ao Win+L).
+        if ($this.WindowState -eq 'Minimized') {
+            if (-not $hh.MinimizadoBloqueou) { $hh.MinimizadoBloqueou = $true; try { Lock-Cofre 'programa minimizado' } catch { } }
+        } else { $hh.MinimizadoBloqueou = $false }
         if ($hh.Redimensionando) { $hh.TimerLayout.Stop(); $hh.TimerLayout.Start() }   # reinicia: só roda quando o mouse para
         else { Invoke-LayoutHub }   # maximizar/restaurar/miniatura: na hora
     })
@@ -6895,7 +7130,9 @@ function Show-Hub {
         try { Save-ConfigColunas } catch { Write-Log ('Fechamento: colunas não salvas: ' + (Format-ErroLog $_)) 'AVISO' }
         $hh = $script:Hub
         try { if ($hh.Area) { $hh.Area.Ate = Get-Date; Update-SegurancaHub } } catch { Write-Log ('Fechamento: limpeza da área de transferência: ' + (Format-ErroLog $_)) 'AVISO' }   # não deixa senha copiada para trás
-        try { Lock-Cofre 'painel fechado' } catch { Write-Log ('Fechamento: bloqueio do cofre: ' + (Format-ErroLog $_)) 'AVISO' }
+        # 3.16.0: fechar o painel não some mais com a chave lembrada (ver Save-CacheChaveCofre) — só bloqueia de
+        # verdade quem já tinha chave mestra; reabrir o programa não pede a senha de novo sem motivo.
+        try { Lock-Cofre 'painel fechado' -ManterLembranca } catch { Write-Log ('Fechamento: bloqueio do cofre: ' + (Format-ErroLog $_)) 'AVISO' }
         try { if ($hh.EventoSessao) { [Microsoft.Win32.SystemEvents]::remove_SessionSwitch($hh.EventoSessao) } } catch { }
         try { foreach ($t in @($hh.TimerLayout, $hh.TimerInicio, $hh.TimerRsat, $hh.TimerVerif, $hh.TimerCanal, $hh.TimerFaixa)) { if ($t) { $t.Stop() } } } catch { }
         try { if ($hh.PainelSino -and -not $hh.PainelSino.IsDisposed) { $hh.PainelSino.Close() } } catch { }
@@ -6935,6 +7172,8 @@ function Show-Hub {
         # fila de abertura: uma janela de cada vez, depois que o painel já apareceu
         $hh.NovidadesDesde = Test-NovidadesPendentes
         $hh.FilaInicio = New-Object System.Collections.Queue
+        # 3.16.0: cofre nunca configurado (chave 'Cofre' nunca existiu) — decide a proteção antes de tudo o mais.
+        if (-not (Test-Path (Join-Path $ChaveReg 'Cofre'))) { $hh.FilaInicio.Enqueue('SenhaMestra') }
         if ($semContas) { $hh.FilaInicio.Enqueue('Cadastro') }      # primeira vez: já abre o cadastro
         if ($hh.NovidadesDesde) { $hh.FilaInicio.Enqueue('Novidades') }
         if (Test-RsatPerguntar) { $hh.FilaInicio.Enqueue('Rsat') }  # RSAT ausente: oferece instalar
@@ -6949,6 +7188,7 @@ function Show-Hub {
         $passo = $hh.FilaInicio.Dequeue()
         try {
             switch ($passo) {
+                'SenhaMestra' { Show-ExigirSenhaMestra }
                 'Cadastro'  { Open-Cadastro }
                 'Novidades' { Show-Novidades $hh.NovidadesDesde }
                 'Rsat'      { Show-InstalarRsat -Automatico }
@@ -7198,9 +7438,10 @@ function Invoke-Avaliacao {
 }
 
 function Invoke-Tick {
-    # A cada 15 min: consulta o AD só quando vence o intervalo (em dias); senão só reavalia os avisos.
+    # A cada 15 min: consulta o AD só quando vence o intervalo (em minutos); senão só reavalia os avisos.
+    # 3.16.0: era em dias (mínimo 1) — uma troca de senha feita por outro meio podia ficar até 24h sem refletir no painel.
     $script:Pref = Get-Preferencias
-    if (-not $script:UltimaConsulta -or ((Get-Date) - $script:UltimaConsulta).TotalDays -ge $script:Pref.ConsultaDias) { Invoke-Ciclo }
+    if (-not $script:UltimaConsulta -or ((Get-Date) - $script:UltimaConsulta).TotalMinutes -ge $script:Pref.ConsultaMinutos) { Invoke-Ciclo }
     else { Invoke-Avaliacao }
 }
 
@@ -7270,9 +7511,10 @@ function Start-Monitor {
     $script:Tray.ContextMenuStrip = $menu
     $script:Tray.add_MouseClick({ if ($_.Button -eq 'Left') { Invoke-Ciclo -Manual } })
 
-    # Relógio leve de 15 min: reavalia avisos/adiamentos; o AD só é consultado a cada N dias.
+    # Relógio leve de 5 min (3.16.0, era 15): reavalia avisos/adiamentos; o AD só é consultado a cada N minutos
+    # (ConsultaMinutos, mínimo 5) — é esse intervalo pequeno que torna o teto de atualização "quase em tempo real".
     $script:Timer = New-Object System.Windows.Forms.Timer
-    $script:Timer.Interval = 15 * 60000
+    $script:Timer.Interval = 5 * 60000
     $script:Timer.add_Tick({ Invoke-Tick })
 
     $script:AcaoInicial = $Acao
