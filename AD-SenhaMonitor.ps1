@@ -37,11 +37,17 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.19.0'
+$VersaoApp = '3.20.0'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.20.0' = @(
+        'Correção: o botão fechar (×) das telas de Configurações e de notificações era discreto demais; agora destaca em vermelho ao passar o mouse, igual ao fechar do painel principal, com área de clique maior.',
+        'Correção: ícone e nome da barra lateral de Configurações ficavam colados; agora têm um espaçamento fixo entre si.',
+        'Correção: margem apertada entre o texto de prévia e os botões em Notificações (e na janela de notificações aberta pela bandeja).',
+        'Novo: a aba Etiquetas agora permite cadastrar uma etiqueta nova (nome + cor de uma paleta pronta ou uma cor personalizada) sem precisar aplicá-la a uma conta primeiro; a lista de etiquetas existentes mostra quantas contas usam cada uma e oferece "Remover" para as que ainda não têm nenhuma.'
+    )
     '3.19.0' = @(
         'Melhoria: remap completo da tela de Configurações. As categorias que só mostravam um resumo e um botão "Abrir" (Notificações, Atualizações automáticas, Proteção do cofre, Colunas da tabela, RSAT) agora têm o conteúdo de verdade direto na aba, sem abrir nenhuma janela à parte — igual já acontecia em Sons, Etiquetas e Ferramentas.',
         'Correção: margens que cortavam o conteúdo quando a lista de uma categoria ficava alta o bastante para precisar rolar.',
@@ -2195,8 +2201,18 @@ function New-Icone([int]$Nivel, [int]$X, [int]$Y, [int]$Tam = 28) {
 }
 
 function New-Fechar([int]$W, [int]$P) {
-    $x = New-Rotulo ([string][char]0x00D7) ($W - $P - (D 16)) ($P - (D 4)) (D 20) 13 'Regular' $Cor.Suave
+    # 3.20.0: destaca em vermelho ao passar o mouse (igual ao fechar do Hub) — o "×" solto de antes passava despercebido.
+    $tam = D 26
+    $x = New-Object System.Windows.Forms.Label
+    $x.Size = New-Object System.Drawing.Size($tam, $tam)
+    $x.Location = New-Object System.Drawing.Point(($W - $P - $tam + (D 2)), ($P - (D 6)))
+    $x.TextAlign = 'MiddleCenter'
+    $x.Text = [string][char]0x00D7
+    $x.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $x.ForeColor = $Cor.Suave; $x.BackColor = [System.Drawing.Color]::Transparent
     $x.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $x.add_MouseEnter({ $this.BackColor = [System.Drawing.Color]::FromArgb(196, 43, 28); $this.ForeColor = [System.Drawing.Color]::White })
+    $x.add_MouseLeave({ $this.BackColor = [System.Drawing.Color]::Transparent; $this.ForeColor = $Cor.Suave })
     $x.add_Click({ $this.FindForm().Close() })
     return $x
 }
@@ -2862,8 +2878,8 @@ function Show-Configuracoes {
     }
     $script:Cfg.Posicionar = {
         $cf = $script:Cfg
-        $cf.PreviaPn.Height = $cf.Previa.Bottom + (D 10)
-        $yb = $cf.PreviaPn.Bottom + (D 16)
+        $cf.PreviaPn.Height = $cf.Previa.Bottom + (D 14)
+        $yb = $cf.PreviaPn.Bottom + (D 24)
         foreach ($b in $cf.Botoes1) { $b.Top = $yb }
         $yb += D 42
         foreach ($b in $cf.Botoes2) { $b.Top = $yb }
@@ -2975,7 +2991,22 @@ function Show-EscolherCorEtiqueta([string]$Nome) {
     Update-TabelaHub -Forcar
 }
 
-function Get-Etiquetas { @(Get-Contas | ForEach-Object { $_.Etiqueta } | Where-Object { $_ } | Sort-Object -Unique) }
+function Get-Etiquetas {
+    # 3.20.0: inclui também as etiquetas "cadastradas" em Configurações (com cor escolhida) mesmo sem nenhuma
+    # conta usando ainda — antes só apareciam etiquetas já aplicadas a alguma conta.
+    $usadas = @(Get-Contas | ForEach-Object { $_.Etiqueta } | Where-Object { $_ })
+    $catalogo = @((Get-CoresEtiquetasPersonalizadas).Keys)
+    @($usadas + $catalogo | Where-Object { $_ } | Sort-Object -Unique)
+}
+
+function Get-ContagemEtiqueta([string]$Nome) { @(Get-Contas | Where-Object { $_.Etiqueta -eq $Nome }).Count }
+
+function Remove-EtiquetaCatalogo([string]$Nome) {
+    # só "esquece" a etiqueta (tira a cor cadastrada) se nenhuma conta estiver usando-a de verdade
+    if ((Get-ContagemEtiqueta $Nome) -gt 0) { return $false }
+    Clear-CorEtiqueta $Nome
+    return $true
+}
 
 function Set-EtiquetaConta([string]$Id, [string]$Etiqueta) {
     $c = Get-Conta $Id
@@ -3017,12 +3048,12 @@ function Show-EntradaTexto([string]$Titulo, [string]$Texto, [string]$Valor = '',
     return $r
 }
 
-function New-ImagemCor($Cor) {
-    $b = New-Object System.Drawing.Bitmap (D 12), (D 12)
+function New-ImagemCor($Cor, [int]$Tam = 12) {
+    $b = New-Object System.Drawing.Bitmap (D $Tam), (D $Tam)
     $g = [System.Drawing.Graphics]::FromImage($b)
     $g.SmoothingMode = 'AntiAlias'
     $br = New-Object System.Drawing.SolidBrush $Cor
-    $g.FillEllipse($br, 1, 1, (D 10), (D 10))
+    $g.FillEllipse($br, 1, 1, (D ($Tam - 2)), (D ($Tam - 2)))
     $br.Dispose(); $g.Dispose()
     return $b
 }
@@ -6613,13 +6644,17 @@ function Limpar-PainelConteudo($Painel) {
     $Painel.Controls.Clear()
 }
 
-function Select-CategoriaConfig($Lbl) {
+function Select-CategoriaConfig($Linha) {
     # realça a categoria clicada na barra lateral e troca o conteúdo pelo da sua categoria.
     if ($script:ConfigAoSair) { try { & $script:ConfigAoSair } catch { }; $script:ConfigAoSair = $null }
-    foreach ($o in $script:ConfigLinhas.Values) { $o.Tag.Selecionado = $false; $o.BackColor = $Cor.Cartao; $o.Font = New-Object System.Drawing.Font($o.Font, [System.Drawing.FontStyle]::Regular) }
-    $Lbl.Tag.Selecionado = $true; $Lbl.BackColor = $Cor.CampoSelecionado; $Lbl.Font = New-Object System.Drawing.Font($Lbl.Font, [System.Drawing.FontStyle]::Bold)
+    foreach ($o in $script:ConfigLinhas.Values) {
+        $o.Tag.Selecionado = $false; $o.BackColor = $Cor.Cartao
+        $o.Tag.TextoLbl.Font = New-Object System.Drawing.Font($o.Tag.TextoLbl.Font, [System.Drawing.FontStyle]::Regular)
+    }
+    $Linha.Tag.Selecionado = $true; $Linha.BackColor = $Cor.CampoSelecionado
+    $Linha.Tag.TextoLbl.Font = New-Object System.Drawing.Font($Linha.Tag.TextoLbl.Font, [System.Drawing.FontStyle]::Bold)
     Limpar-PainelConteudo $script:ConfigPainelConteudo
-    & $Lbl.Tag.Builder $script:ConfigPainelConteudo
+    & $Linha.Tag.Builder $script:ConfigPainelConteudo
 }
 
 function Get-LargConfig($Painel) {
@@ -6703,8 +6738,8 @@ function Invoke-PainelConfigNotificacoes($Painel) {
         # sem GetNewClosure: Update-PreviaConfig chama isto bem depois de a função que criou os botões já ter
         # retornado, então tudo aqui vem de $script:Cfg (escopo dinâmico), nunca de uma variável local daquela função.
         $cf = $script:Cfg
-        $cf.PreviaPn.Height = $cf.Previa.Bottom + (D 10)
-        $yb = $cf.PreviaPn.Bottom + (D 16)
+        $cf.PreviaPn.Height = $cf.Previa.Bottom + (D 14)
+        $yb = $cf.PreviaPn.Bottom + (D 24)
         foreach ($b in $cf.Botoes) { $b.Top = $yb }
     }
     $som.add_CheckedChanged({ Update-PreviaConfig })
@@ -6770,28 +6805,135 @@ function Invoke-PainelConfigSons($Painel) {
 }
 
 function Invoke-PainelConfigEtiquetas($Painel) {
-    # 3.18.0: cor de cada etiqueta, editável aqui mesmo (clique na bolinha colorida abre o seletor de cor do Windows).
+    # 3.20.0: além de trocar a cor das etiquetas já existentes, dá para cadastrar uma etiqueta nova aqui mesmo
+    # (nome + cor da paleta ou personalizada), sem precisar aplicá-la a uma conta primeiro.
     $larg = Get-LargConfig $Painel
+    $ctrls = [System.Collections.Generic.List[object]]::new()
     $t = New-Rotulo 'Etiquetas' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
-    $d = New-Rotulo 'Clique na cor para escolher outra. Vale para todas as contas com essa etiqueta.' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
-    $y = $d.Bottom + (D 14)
-    $ctrls = [System.Collections.Generic.List[object]]::new(); $ctrls.Add($t); $ctrls.Add($d)
+    $d = New-Rotulo 'Crie etiquetas novas ou escolha outra cor para as já existentes. Vale para todas as contas com a mesma etiqueta.' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
+    $ctrls.Add($t); $ctrls.Add($d)
+    $y = $d.Bottom + (D 16)
+
+    # --- cartão "nova etiqueta": nome + cor (paleta ou personalizada) ---
+    $cartao = New-Object SenhaAD.RoundPanel
+    $cartao.Radius = D 10; $cartao.Fill = $Cor.Campo; $cartao.BackColor = $Cor.Campo
+    $cartao.Location = New-Object System.Drawing.Point((D 16), $y)
+    $cartao.Width = $larg
+
+    $rotNova = New-Rotulo 'NOVA ETIQUETA' (D 14) (D 14) ($larg - (D 28)) 8 'Bold' $Cor.Suave
+    $cartao.Controls.Add($rotNova)
+    $campoNome = New-Campo 'Nome' (D 14) ($rotNova.Bottom + (D 4)) ($larg - (D 28)) $cartao
+    $yc = $campoNome.Fim + (D 14)
+
+    $rotCor = New-Rotulo 'COR' (D 14) $yc ($larg - (D 28)) 8 'Bold' $Cor.Suave
+    $cartao.Controls.Add($rotCor)
+    $yc = $rotCor.Bottom + (D 6)
+
+    $tamSlot = D 30; $tamBola = D 22; $gapSlot = D 6
+    $slots = [System.Collections.Generic.List[object]]::new()
+    $novo = @{ Cor = $PaletaEtiquetas[0] }
+    $xs = D 14
+    foreach ($corPal in $PaletaEtiquetas) {
+        $slot = New-Object SenhaAD.RoundPanel
+        $slot.Radius = [int]($tamSlot / 2); $slot.Fill = $Cor.Campo; $slot.BackColor = $Cor.Campo
+        $slot.Size = New-Object System.Drawing.Size($tamSlot, $tamSlot)
+        $slot.Location = New-Object System.Drawing.Point($xs, $yc)
+        $slot.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $slot.Tag = $corPal
+        $bola = New-Object System.Windows.Forms.PictureBox
+        $bola.Size = New-Object System.Drawing.Size($tamBola, $tamBola)
+        $bola.Location = New-Object System.Drawing.Point(([int](($tamSlot - $tamBola) / 2)), [int](($tamSlot - $tamBola) / 2))
+        $bola.Image = New-ImagemCor $corPal $tamBola
+        $bola.BackColor = [System.Drawing.Color]::Transparent
+        $bola.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $slot.Controls.Add($bola)
+        $cartao.Controls.Add($slot)
+        $slots.Add($slot)
+        $xs += $tamSlot + $gapSlot
+    }
+    # slot "cor personalizada": abre o seletor de cor do Windows
+    $slotPers = New-Object SenhaAD.RoundPanel
+    $slotPers.Radius = [int]($tamSlot / 2); $slotPers.Fill = $Cor.Campo; $slotPers.BackColor = $Cor.Campo
+    $slotPers.Size = New-Object System.Drawing.Size($tamSlot, $tamSlot)
+    $slotPers.Location = New-Object System.Drawing.Point($xs, $yc)
+    $slotPers.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $icPers = New-Object System.Windows.Forms.PictureBox
+    $icPers.Size = New-Object System.Drawing.Size($tamBola, $tamBola)
+    $icPers.Location = New-Object System.Drawing.Point(([int](($tamSlot - $tamBola) / 2)), [int](($tamSlot - $tamBola) / 2))
+    try { $icPers.Image = [SenhaAD.Kit]::IconeCampo('mais', $tamBola, $Cor.Suave) } catch { }
+    $icPers.BackColor = [System.Drawing.Color]::Transparent
+    $icPers.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $slotPers.Controls.Add($icPers)
+    $cartao.Controls.Add($slotPers)
+
+    $marcar = {
+        param($CorSel, $SlotSel)
+        $novo.Cor = $CorSel
+        foreach ($s in $slots) { $s.Fill = $Cor.Campo; $s.Invalidate() }
+        $slotPers.Fill = $Cor.Campo; $slotPers.Invalidate()
+        $SlotSel.Fill = $Cor.Foco; $SlotSel.Invalidate()
+    }.GetNewClosure()
+    foreach ($slot in $slots) {
+        $alvo = $slot
+        $acao = { & $marcar $alvo.Tag $alvo }.GetNewClosure()
+        $slot.add_Click($acao); $slot.Controls[0].add_Click($acao)
+    }
+    $acaoPers = {
+        $cd = New-Object System.Windows.Forms.ColorDialog
+        $cd.Color = $novo.Cor; $cd.FullOpen = $true
+        if ($cd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $icPers.Image = New-ImagemCor $cd.Color $tamBola
+        & $marcar $cd.Color $slotPers
+    }.GetNewClosure()
+    $slotPers.add_Click($acaoPers); $icPers.add_Click($acaoPers)
+    & $marcar $novo.Cor $slots[0]
+
+    $yc2 = $yc + $tamSlot + (D 16)
+    $bCriar = New-Botao 'Criar etiqueta' (D 14) $yc2 ($larg - (D 28)) -Primario
+    $bCriar.add_Click({
+        $nome = $campoNome.Caixa.Text.Trim()
+        if (-not $nome) { Set-MensagemHub 'Digite um nome para a etiqueta.' $Cor.Alerta; return }
+        Set-CorEtiqueta $nome $novo.Cor
+        $campoNome.Caixa.Text = ''
+        Set-MensagemHub "Etiqueta ""$nome"" cadastrada." $Cor.Ok
+        Invoke-PainelConfigEtiquetas $Painel
+    }.GetNewClosure())
+    $cartao.Controls.Add($bCriar)
+    $cartao.Height = $bCriar.Bottom + (D 14)
+    $ctrls.Add($cartao)
+    $y = $cartao.Bottom + (D 18)
+
+    # --- lista das etiquetas já existentes ---
+    $rotExist = New-Rotulo 'ETIQUETAS CADASTRADAS' (D 16) $y $larg 8 'Bold' $Cor.Suave
+    $ctrls.Add($rotExist); $y = $rotExist.Bottom + (D 8)
     $lista = Get-Etiquetas
     if (-not $lista.Count) {
-        $vazio = New-Rotulo 'Nenhuma etiqueta criada ainda. Use o botão direito numa conta > Etiqueta.' (D 16) $y $larg 9.5 'Regular' $Cor.Suave
+        $vazio = New-Rotulo 'Nenhuma etiqueta ainda — cadastre a primeira acima.' (D 16) $y $larg 9.5 'Regular' $Cor.Suave
         $ctrls.Add($vazio)
     } else {
         foreach ($e in $lista) {
-            $sw = New-Object System.Windows.Forms.Label
-            $sw.Size = New-Object System.Drawing.Size((D 18), (D 18)); $sw.Location = New-Object System.Drawing.Point((D 16), $y)
-            $sw.Image = New-ImagemCor (Get-CorEtiqueta $e); $sw.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $sw = New-Object System.Windows.Forms.PictureBox
+            $sw.Size = New-Object System.Drawing.Size((D 20), (D 20)); $sw.Location = New-Object System.Drawing.Point((D 16), $y)
+            $sw.Image = New-ImagemCor (Get-CorEtiqueta $e) 20; $sw.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $sw.BackColor = [System.Drawing.Color]::Transparent
             $sw.Tag = $e
             $sw.add_Click({ Show-EscolherCorEtiqueta $this.Tag; Invoke-PainelConfigEtiquetas $Painel }.GetNewClosure())
-            $nome = New-Rotulo $e ($sw.Right + (D 10)) ($y - (D 1)) ($larg - $sw.Width - (D 10)) 9.75 'Regular' $Cor.Texto
-            $ctrls.Add($sw); $ctrls.Add($nome)
-            $y += D 28
+            $qtd = Get-ContagemEtiqueta $e
+            $largRemover = if ($qtd -eq 0) { D 70 } else { 0 }
+            $txtNome = "$e" + $(if ($qtd) { "   ·   $qtd conta$(if ($qtd -ne 1) { 's' })" })
+            $nomeRot = New-Rotulo $txtNome ($sw.Right + (D 10)) ($y - (D 1)) ($larg - $sw.Width - (D 10) - $largRemover - (D 8)) 9.75 'Regular' $Cor.Texto
+            $ctrls.Add($sw); $ctrls.Add($nomeRot)
+            if ($qtd -eq 0) {
+                $bRem = New-Rotulo 'Remover' ((D 16) + $larg - $largRemover) ($y - (D 1)) $largRemover 9 'Regular' ([System.Drawing.Color]::FromArgb(196, 43, 28))
+                $bRem.Cursor = [System.Windows.Forms.Cursors]::Hand
+                $bRem.Tag = $e
+                $bRem.add_Click({ [void](Remove-EtiquetaCatalogo $this.Tag); Invoke-PainelConfigEtiquetas $Painel }.GetNewClosure())
+                $ctrls.Add($bRem)
+            }
+            $y += D 30
         }
     }
+
     Limpar-PainelConteudo $Painel
     $Painel.Controls.AddRange($ctrls.ToArray())
 }
@@ -7163,23 +7305,41 @@ function Show-MenuConfiguracoes {
     $linhas = @{}
     $y = D 6
     foreach ($it in $itens) {
-        $lbl = New-Object System.Windows.Forms.Label
-        $lbl.Text = '  ' + $it.Texto
-        try { $lbl.Image = [SenhaAD.Kit]::IconeCampo($it.Nome, (D 16), $Cor.Texto) } catch { }
-        $lbl.ImageAlign = 'MiddleLeft'; $lbl.TextAlign = 'MiddleLeft'
-        $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
-        $lbl.ForeColor = $Cor.Titulo; $lbl.BackColor = $Cor.Cartao
-        $lbl.Size = New-Object System.Drawing.Size(($painelSide.Width - (D 12)), (D 34))
-        $lbl.Location = New-Object System.Drawing.Point((D 6), $y)
-        $lbl.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $lbl.Padding = New-Object System.Windows.Forms.Padding((D 8), 0, 0, 0)
-        $lbl.Tag = $it
-        $lbl.add_MouseEnter({ if (-not $this.Tag.Selecionado) { $this.BackColor = $Cor.CampoH } })
-        $lbl.add_MouseLeave({ if (-not $this.Tag.Selecionado) { $this.BackColor = $Cor.Cartao } })
-        $lbl.add_Click({ Select-CategoriaConfig $this })
-        $painelSide.Controls.Add($lbl)
-        $linhas[$it.Chave] = $lbl
-        $y = $lbl.Bottom + (D 2)
+        # 3.20.0: ícone e texto viram controles separados (Label.Image+Text não respeita padding entre os dois,
+        # o que deixava tudo colado) — a linha inteira (painel + ícone + texto) reage ao mesmo clique/hover.
+        $linha = New-Object System.Windows.Forms.Panel
+        $linha.Size = New-Object System.Drawing.Size(($painelSide.Width - (D 12)), (D 34))
+        $linha.Location = New-Object System.Drawing.Point((D 6), $y)
+        $linha.BackColor = $Cor.Cartao
+        $linha.Cursor = [System.Windows.Forms.Cursors]::Hand
+
+        $pic = New-Object System.Windows.Forms.PictureBox
+        $pic.Size = New-Object System.Drawing.Size((D 16), (D 16))
+        $pic.Location = New-Object System.Drawing.Point((D 12), (D 9))
+        $pic.BackColor = [System.Drawing.Color]::Transparent
+        try { $pic.Image = [SenhaAD.Kit]::IconeCampo($it.Nome, (D 16), $Cor.Texto) } catch { }
+        $pic.Cursor = [System.Windows.Forms.Cursors]::Hand
+
+        $txt = New-Object System.Windows.Forms.Label
+        $txt.Text = $it.Texto
+        $txt.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+        $txt.ForeColor = $Cor.Titulo; $txt.BackColor = [System.Drawing.Color]::Transparent
+        $txt.TextAlign = 'MiddleLeft'
+        $txt.Location = New-Object System.Drawing.Point(($pic.Right + (D 10)), 0)
+        $txt.Size = New-Object System.Drawing.Size(($linha.Width - $pic.Right - (D 10) - (D 6)), $linha.Height)
+        $txt.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $linha.Controls.AddRange(@($pic, $txt))
+
+        $it.TextoLbl = $txt
+        $linha.Tag = $it
+        $entrar = { if (-not $linha.Tag.Selecionado) { $linha.BackColor = $Cor.CampoH } }.GetNewClosure()
+        $sair = { if (-not $linha.Tag.Selecionado) { $linha.BackColor = $Cor.Cartao } }.GetNewClosure()
+        $clicar = { Select-CategoriaConfig $linha }.GetNewClosure()
+        foreach ($ctrl in @($linha, $pic, $txt)) { $ctrl.add_MouseEnter($entrar); $ctrl.add_MouseLeave($sair); $ctrl.add_Click($clicar) }
+
+        $painelSide.Controls.Add($linha)
+        $linhas[$it.Chave] = $linha
+        $y = $linha.Bottom + (D 2)
     }
     $script:ConfigLinhas = $linhas
     $script:ConfigPainelConteudo = $painelConteudo
