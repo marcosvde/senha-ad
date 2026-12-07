@@ -37,11 +37,17 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.14.4'
+$VersaoApp = '3.15.0'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.15.0' = @(
+        'Novo: "Conta Microsoft (Entra ID)" no menu ⋯. Mostra a conta Microsoft logada no Windows e como trocar a senha dela: se ela vem do AD e essa conta está no painel, a troca é feita por ela (Outlook e Teams acompanham em alguns minutos); senão, abre a página oficial da Microsoft para trocar ou redefinir a senha.',
+        'Ao trocar a senha de uma conta do AD que também é a sua conta Microsoft, o aviso de sucesso lembra que a senha do Microsoft 365 muda junto.',
+        'Novo tipo de conta: "Conta Microsoft (Entra ID, só nuvem)" no cadastro, ligado sozinho para domínios .onmicrosoft.com. Ela não usa o AD: o cadastro não pede nem confere a senha e não há monitor.',
+        'Na linha da conta Microsoft, o escudo azul abre a ativação das funções do PIM no portal do Azure e o cadeado abre a troca de senha da Microsoft, sempre num navegador Edge separado só dessa conta (o login e o MFA ficam guardados nele, sem misturar com a conta principal). O botão direito tem "Abrir o navegador desta conta" e "Limpar o login guardado".'
+    )
     '3.14.4' = @(
         'Correção: o monitor não iniciava ("O Windows recusou todas as formas de abrir a sessão de rede", erros 1348/1367) em estações com Credential Guard / Entra ID. Nessas máquinas o Windows só aceita a sessão só de rede com o usuário no formato usuario@dominio (UPN) e domínio nulo; essa forma agora é tentada primeiro e fica guardada para a conta.'
     )
@@ -1018,6 +1024,7 @@ namespace SenhaAD
     public class Acoes
     {
         public bool Ativo;
+        public bool Microsoft;   // conta Microsoft (Entra ID): 1 = escudo (ativar funções PIM), 2 = vazio
         public override string ToString() { return ""; }
     }
 
@@ -1087,6 +1094,25 @@ namespace SenhaAD
             using (SolidBrush f = new SolidBrush(fundo)) g.FillEllipse(f, bx + bw / 2 - s * 0.03f, by + bh * 0.35f, s * 0.06f, s * 0.06f);
         }
 
+        static void Escudo(Graphics g, RectangleF r, Color c, Color fundo)
+        {
+            float s = r.Width;
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                p.AddLine(r.X + s * 0.50f, r.Y + s * 0.08f, r.X + s * 0.86f, r.Y + s * 0.22f);
+                p.AddBezier(r.X + s * 0.86f, r.Y + s * 0.22f, r.X + s * 0.86f, r.Y + s * 0.62f, r.X + s * 0.70f, r.Y + s * 0.80f, r.X + s * 0.50f, r.Y + s * 0.94f);
+                p.AddBezier(r.X + s * 0.50f, r.Y + s * 0.94f, r.X + s * 0.30f, r.Y + s * 0.80f, r.X + s * 0.14f, r.Y + s * 0.62f, r.X + s * 0.14f, r.Y + s * 0.22f);
+                p.CloseFigure();
+                using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p);
+            }
+            // raio (ativação) recortado no escudo
+            PointF[] raio = {
+                new PointF(r.X + s * 0.55f, r.Y + s * 0.22f), new PointF(r.X + s * 0.34f, r.Y + s * 0.55f),
+                new PointF(r.X + s * 0.49f, r.Y + s * 0.55f), new PointF(r.X + s * 0.44f, r.Y + s * 0.80f),
+                new PointF(r.X + s * 0.66f, r.Y + s * 0.45f), new PointF(r.X + s * 0.51f, r.Y + s * 0.45f) };
+            using (SolidBrush f = new SolidBrush(fundo)) g.FillPolygon(f, raio);
+        }
+
         static void Xis(Graphics g, RectangleF r, Color c)
         {
             float s = r.Width;
@@ -1114,6 +1140,7 @@ namespace SenhaAD
             float icone = lado * 0.62f;
             for (int i = 0; i < 4; i++)
             {
+                if (a.Microsoft && i == 1) continue;   // conta Microsoft não tem monitor: sem botão de pausa
                 RectangleF alvo = new RectangleF(ini + i * Slot + (Slot - lado) / 2f, cellBounds.Y + (cellBounds.Height - lado) / 2f, lado, lado);
                 bool hover = (rowIndex == HoverLinha && HoverZona == i + 1);
                 bool inativo = (i == 1 && !a.Ativo);
@@ -1125,11 +1152,12 @@ namespace SenhaAD
                     using (SolidBrush b = new SolidBrush(fundo)) g.FillEllipse(b, alvo);
                     c = Color.White;
                 }
+                else if (i == 0 && a.Microsoft) c = Color.FromArgb(96, 165, 250);   // escudo azul: ativar funções (PIM)
                 else if (i == 0 && a.Ativo) c = Color.FromArgb(110, 210, 130);   // play verde quando o monitor está ativo
                 RectangleF r = new RectangleF(alvo.X + (lado - icone) / 2f, alvo.Y + (lado - icone) / 2f, icone, icone);
                 switch (i)
                 {
-                    case 0: Play(g, r, c); break;
+                    case 0: if (a.Microsoft) Escudo(g, r, c, fundo); else Play(g, r, c); break;
                     case 1: Pause(g, r, c); break;
                     case 2: Renovar(g, r, c, fundo); break;
                     default: Xis(g, r, c); break;
@@ -1385,6 +1413,7 @@ function Get-Contas {
             Id           = $k.PSChildName
             Usuario      = [string]$p.Usuario
             Dominio      = [string]$p.Dominio
+            Tipo         = $(if ([string]$p.Tipo -eq 'Microsoft') { 'Microsoft' } else { 'AD' })   # 3.15.0: Microsoft = Entra ID só nuvem
             Controlador  = [string]$p.Controlador
             RunasUsuario = [string]$p.RunasUsuario
             Monitorar    = [bool][int]$p.Monitorar
@@ -1413,6 +1442,8 @@ function Save-Conta($C) {
     Set-ItemProperty $k -Name Dominio -Value $C.Dominio
     Set-ItemProperty $k -Name Controlador -Value ([string]$C.Controlador)
     Set-ItemProperty $k -Name RunasUsuario -Value ([string]$C.RunasUsuario)
+    if ($C.Tipo) { Set-ItemProperty $k -Name Tipo -Value ([string]$C.Tipo) }   # sem Tipo no objeto: mantém o que já estava
+    if ($C.Tipo -eq 'Microsoft') { $C.Monitorar = $false }                     # conta Microsoft não tem monitor do AD
     Set-ItemProperty $k -Name Monitorar -Value ([int][bool]$C.Monitorar) -Type DWord
     Set-ItemProperty $k -Name Etiqueta -Value ([string]$C.Etiqueta)
 }
@@ -2384,6 +2415,7 @@ function Show-TrocaSenha {
                 $msg = 'Senha alterada. A validação com a nova senha ainda não respondeu (replicação?); confira em instantes pelo Status.'
             }
             if ($atualizouCofre) { $msg += ' A senha guardada no painel também foi atualizada.' }
+            if (Test-ContaVinculadaEntra $Config) { $msg += ' Esta conta também é a sua conta Microsoft: Outlook e Teams passam a usar a nova senha em alguns minutos.' }
             $t.Status.ForeColor = $Cor.Ok; Set-TextoRotulo $t.Status $msg $t.Larg
             $t.Ok.Visible = $false
             $t.Cancelar.Text = 'Fechar'; $t.Cancelar.Enabled = $true; $t.Cancelar.Left = $t.Ok.Left
@@ -2775,6 +2807,7 @@ function Set-OrdemHub([string]$Coluna) {
 
 #region ============================ Painel (Hub) ============================
 function Get-SituacaoTexto($C, [bool]$Ativo) {
+    if ($C.Tipo -eq 'Microsoft') { return @('Conta Microsoft · PIM e senha no navegador', [System.Drawing.Color]::FromArgb(96, 165, 250)) }
     if (-not $Ativo) { if ($C.Monitorar) { return @('Parado', $Cor.Suave) } else { return @('Não monitorada', $Cor.Suave) } }
     $quando = if ($C.ConsultadoEm) { ' · ' + $C.ConsultadoEm.ToString('dd/MM HH:mm') } else { '' }
     if ($C.Situacao -eq 'OK' -and $C.Bloqueada) { return @('Conta bloqueada no AD', $Cor.Erro) }
@@ -2837,6 +2870,7 @@ function Update-TabelaHub([switch]$Forcar) {
         }
         $acao = [SenhaAD.Acoes]::new()
         $acao.Ativo = $ativo
+        $acao.Microsoft = ($c.Tipo -eq 'Microsoft')
         $et = [SenhaAD.Etiqueta]::new()
         $et.Texto = [string]$c.Etiqueta
         if ($et.Texto) { $et.Cor = Get-CorEtiqueta $et.Texto }
@@ -2852,7 +2886,7 @@ function Update-TabelaHub([switch]$Forcar) {
             CorSit = $sit[1]
             Chaves = @{ Usuario = $c.Usuario.ToLower(); Dominio = $c.Dominio.ToLower(); Etiqueta = $(if ($c.Etiqueta) { $c.Etiqueta.ToLower() } else { [string][char]0xFFFF })
                         UltimaTroca = $chaveUlt; Vencimento = $chaveVenc; Validade = $chaveDias; Situacao = $sit[0] }
-            Assinatura = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|S{7}|R{8}|E{9}|V{10}' -f $c.Id, $c.Monitorar, $c.Usuario, $c.Dominio, $ult, $prog.Texto, $sit[0], $seg.Tem, $seg.Revelado, $c.Etiqueta, $venc
+            Assinatura = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|S{7}|R{8}|E{9}|V{10}|T{11}' -f $c.Id, $c.Monitorar, $c.Usuario, $c.Dominio, $ult, $prog.Texto, $sit[0], $seg.Tem, $seg.Revelado, $c.Etiqueta, $venc, $c.Tipo
         }
     }
     $linhas = @($linhas)
@@ -3132,7 +3166,7 @@ function Rename-Conta([string]$IdAntigo, [string]$NovoUsuario, [string]$NovoDomi
     $ativo = Test-MonitorAtivo $IdAntigo
     if ($ativo) { [void](Send-Sinal $IdAntigo 'Sair') }
     $runas = if ($c.RunasUsuario -and $c.RunasUsuario -ne $c.Usuario) { $c.RunasUsuario } else { $NovoUsuario }
-    Save-Conta ([ordered]@{ Id = $novoId; Usuario = $NovoUsuario; Dominio = $NovoDominio; Controlador = $c.Controlador; RunasUsuario = $runas; Monitorar = $c.Monitorar; Etiqueta = $c.Etiqueta })
+    Save-Conta ([ordered]@{ Id = $novoId; Usuario = $NovoUsuario; Dominio = $NovoDominio; Tipo = $c.Tipo; Controlador = $c.Controlador; RunasUsuario = $runas; Monitorar = $c.Monitorar; Etiqueta = $c.Etiqueta })
     if ($senha) { Save-SenhaConta $novoId $senha; $senha = $null }
     Remove-Conta $IdAntigo
     Write-Log "Conta editada: $IdAntigo -> $novoId"
@@ -3285,6 +3319,14 @@ function Show-CadastroConta([string]$Id = '') {
     $cU = New-CampoIcone 'Usuário' 'usuario' $corpo -Dica 'ex.: nome.sobrenome' -Ajuda 'Só o login, sem domínio.'
     $cD = New-CampoIcone 'Domínio' 'dominio' $corpo -Dica 'ex.: empresa.local' -Ajuda 'Nome completo do domínio.'
 
+    # 3.15.0: conta Microsoft (Entra ID, só nuvem): sem AD, sem monitor e sem conferência de senha
+    $tgMs = New-Object SenhaAD.Toggle
+    $tgMs.Text = 'Conta Microsoft (Entra ID, só nuvem)'
+    $tgMs.Height = D 26; $tgMs.BackColor = $f.BackColor
+    $tgMs.Checked = [bool]($conta -and $conta.Tipo -eq 'Microsoft')
+    $tgMsNota = New-Rotulo 'Ex.: conta admin @empresa.onmicrosoft.com. Não usa o AD: a senha não é conferida ao cadastrar e a linha ganha os botões "Ativar funções (PIM)" e "Trocar senha", abertos num navegador separado só desta conta.' 0 0 (D 200) 8.5 'Regular' $Cor.Suave
+    $corpo.Controls.AddRange(@($tgMs, $tgMsNota))
+
     # Prévia da conexão (atualiza enquanto digita)
     $prev = New-Object SenhaAD.RoundPanel
     $prev.Radius = D 8; $prev.Fill = [System.Drawing.Color]::FromArgb(36, 36, 36); $prev.BackColor = $f.BackColor
@@ -3354,6 +3396,7 @@ function Show-CadastroConta([string]$Id = '') {
         Form = $f; Conta = $conta; Id = $Id; P = $P; Larg = $Larg; W = $W; Tela = $a; Corpo = $corpo; TgNota = $tgNota; MostrarMonitor = (-not $conta); Fechar = $fechar; XTit = $xTit; SubTexto = $subTxt
         Selo = $selo; Titulo = $tit; Sub = $sub; Sec1 = $sec1; Sec2 = $sec2; U = $cU; D = $cD; S = $cS; E = $cE; C = $cC; R = $cR
         Previa = $prev; IcPrevia = $icPrev; TxPrevia = $txPrev; Chips = $chips; LinkAv = $lnkAv; Avancado = [bool]($conta -and ($conta.Controlador -or ($conta.RunasUsuario -and $conta.RunasUsuario -ne $conta.Usuario)))
+        Ms = $tgMs; MsNota = $tgMsNota
         Monitorar = $tgMon; Linha = $linha; Msg = $msg; Cancelar = $bCancelar; Salvar = $bSalvar; Resultado = $null
     }
 
@@ -3375,10 +3418,18 @@ function Show-CadastroConta([string]$Id = '') {
             $y = (Set-PosCampo $k.U $P $y $Larg) + (D 12)
             $y = (Set-PosCampo $k.D $P $y $Larg) + (D 10)
         }
-        $k.Previa.Location = & $ponto $P $y; $k.Previa.Size = New-Object System.Drawing.Size($Larg, (D 34))
-        $k.IcPrevia.Location = & $ponto (D 10) (D 8)
-        $k.TxPrevia.Location = & $ponto (D 36) 0; $k.TxPrevia.Size = New-Object System.Drawing.Size(($Larg - (D 46)), (D 34))
-        $y = $k.Previa.Bottom + (D 20)
+        $ms = $k.Ms.Checked
+        $k.Ms.Location = & $ponto $P $y; $k.Ms.Width = $Larg; $y = $k.Ms.Bottom + (D 2)
+        $k.MsNota.Visible = $ms
+        if ($ms) { $k.MsNota.Location = & $ponto $P $y; Set-TextoRotulo $k.MsNota $k.MsNota.Text $Larg; $y = $k.MsNota.Bottom }
+        $y += D 10
+        $k.Previa.Visible = -not $ms   # prévia do runas só faz sentido para conta do AD
+        if (-not $ms) {
+            $k.Previa.Location = & $ponto $P $y; $k.Previa.Size = New-Object System.Drawing.Size($Larg, (D 34))
+            $k.IcPrevia.Location = & $ponto (D 10) (D 8)
+            $k.TxPrevia.Location = & $ponto (D 36) 0; $k.TxPrevia.Size = New-Object System.Drawing.Size(($Larg - (D 46)), (D 34))
+            $y = $k.Previa.Bottom + (D 20)
+        } else { $y += D 10 }
         $k.Sec2.Location = & $ponto $P $y; $y = $k.Sec2.Bottom + (D 8)
         $y = (Set-PosCampo $k.S $P $y $Larg) + (D 12)
         $y = Set-PosCampo $k.E $P $y $Larg
@@ -3391,6 +3442,13 @@ function Show-CadastroConta([string]$Id = '') {
             $y += $k.Chips[0].Height
         }
         $y += D 18
+        if ($ms) {
+            # conta Microsoft: sem opções avançadas (controlador/runas) e sem monitor
+            foreach ($ctl in @($k.LinkAv, $k.C.Rotulo, $k.C.Painel, $k.C.Nota, $k.R.Rotulo, $k.R.Painel, $k.R.Nota, $k.Monitorar, $k.TgNota)) { $ctl.Visible = $false }
+            return [int]($y - $sy + (D 10))
+        }
+        $k.LinkAv.Visible = $true
+        if ($k.MostrarMonitor) { $k.Monitorar.Visible = $true; $k.TgNota.Visible = $true }
         $k.LinkAv.Text = $(if ($k.Avancado) { [string][char]0x25BE + '  Opções avançadas' }
                            elseif ($Larg -ge (D 440)) { [string][char]0x25B8 + '  Opções avançadas  (controlador, usuário do runas)' }
                            else { [string][char]0x25B8 + '  Opções avançadas' })
@@ -3497,11 +3555,19 @@ function Show-CadastroConta([string]$Id = '') {
     $cU.Caixa.add_Leave({
         $k = $script:Cad; $k.TocouU = $true
         $t = $this.Text.Trim()
-        if ($t -match '^([^@\\\s]+)@([^@\\\s]+)$') { $this.Text = $Matches[1]; if (-not $k.D.Caixa.Text.Trim()) { $k.D.Caixa.Text = $Matches[2] } }
+        if ($t -match '^([^@\\\s]+)@([^@\\\s]+)$') {
+            $this.Text = $Matches[1]; if (-not $k.D.Caixa.Text.Trim()) { $k.D.Caixa.Text = $Matches[2] }
+            if ($Matches[2] -match '\.onmicrosoft\.com$' -and -not $k.Ms.Checked) { $k.Ms.Checked = $true }
+        }
         elseif ($t -match '^[^\\\s]+\\([^\\\s]+)$') { $this.Text = $Matches[1] }
         [void](& $k.Validar); & $k.Layout
     })
-    $cD.Caixa.add_Leave({ $script:Cad.TocouD = $true; [void](& $script:Cad.Validar); & $script:Cad.Layout })
+    $cD.Caixa.add_Leave({
+        $k = $script:Cad; $k.TocouD = $true
+        if ($this.Text.Trim() -match '\.onmicrosoft\.com$' -and -not $k.Ms.Checked) { $k.Ms.Checked = $true }   # domínio do tenant: conta Microsoft
+        [void](& $k.Validar); & $k.Layout
+    })
+    $tgMs.add_CheckedChanged({ if ($script:Cad) { & $script:Cad.Layout } })
     foreach ($tb in @($cU.Caixa, $cD.Caixa, $cR.Caixa)) {
         $tb.add_TextChanged({
             $k = $script:Cad
@@ -3524,7 +3590,8 @@ function Show-CadastroConta([string]$Id = '') {
         }
         $r = Save-CadastroConta -IdAtual $k.Id -Usuario $k.U.Caixa.Text.Trim() -Dominio $k.D.Caixa.Text.Trim() `
                  -Controlador $k.C.Caixa.Text.Trim() -Runas $k.R.Caixa.Text.Trim() -Etiqueta $k.E.Caixa.Text.Trim() `
-                 -Senha $k.S.Caixa.Text -Monitorar:($k.MostrarMonitor -and $k.Monitorar.Checked)
+                 -Senha $k.S.Caixa.Text -Monitorar:($k.MostrarMonitor -and $k.Monitorar.Checked -and -not $k.Ms.Checked) `
+                 -Tipo $(if ($k.Ms.Checked) { 'Microsoft' } else { 'AD' })
         $k.S.Caixa.Text = ''
         if (-not $r.Ok) { $k.Msg.ForeColor = $Cor.Erro; $k.Msg.Text = $r.Msg; & $k.Layout; return }   # mensagem no rodapé fixo (sempre visível)
         $k.Resultado = $r
@@ -3548,8 +3615,9 @@ function Show-CadastroConta([string]$Id = '') {
 function Save-CadastroConta {
     <# Grava uma conta nova ou editada. Devolve @{ Ok; Msg; Id; Iniciar }. #>
     param([string]$IdAtual, [string]$Usuario, [string]$Dominio, [string]$Controlador, [string]$Runas,
-          [string]$Etiqueta, [string]$Senha, [switch]$Monitorar)
+          [string]$Etiqueta, [string]$Senha, [switch]$Monitorar, [string]$Tipo = 'AD')
     $id = Get-IdConta $Usuario $Dominio
+    if ($Tipo -eq 'Microsoft') { $Monitorar = $false; $Controlador = ''; $Runas = '' }
     $msgs = @()
     if ($IdAtual) {
         if ($id -ne $IdAtual) {
@@ -3565,6 +3633,8 @@ function Save-CadastroConta {
         $nova = $true
     }
     $c.Usuario = $Usuario; $c.Dominio = $Dominio
+    $c.Tipo = $Tipo
+    if ($Tipo -eq 'Microsoft') { $c.Monitorar = $false; if (Test-MonitorAtivo $id) { [void](Send-Sinal $id 'Sair') } }
     $c.Controlador = $Controlador
     $c.RunasUsuario = if ($Runas) { $Runas } else { $Usuario }
     $c.Etiqueta = $Etiqueta
@@ -3578,7 +3648,8 @@ function Save-CadastroConta {
             catch { Write-Log ('Falha ao guardar senha: ' + (Format-ErroLog $_)) 'ERRO'; $msgs += 'A senha não pôde ser guardada (veja o log).' }
         } else { $msgs += 'Cofre bloqueado: a senha não foi guardada.' }
     }
-    $txt = if ($nova) { "Conta $Usuario ($Dominio) cadastrada." + $(if ($Monitorar) { ' O monitor começa assim que a senha for conferida.' } else { ' Ligue "Monitorar" quando quiser acompanhá-la.' }) }
+    $txt = if ($nova -and $Tipo -eq 'Microsoft') { "Conta Microsoft $Usuario@$Dominio cadastrada. Use o escudo da linha para ativar as funções (PIM)." }
+           elseif ($nova) { "Conta $Usuario ($Dominio) cadastrada." + $(if ($Monitorar) { ' O monitor começa assim que a senha for conferida.' } else { ' Ligue "Monitorar" quando quiser acompanhá-la.' }) }
            elseif (-not $msgs.Count) { "Conta $Usuario ($Dominio) atualizada." } else { '' }
     return @{ Ok = $true; Id = $id; Msg = (($txt, ($msgs -join ' ')) -join ' ').Trim(); Iniciar = ($nova -and [bool]$Monitorar) }
 }
@@ -3601,6 +3672,15 @@ function Close-Cadastro {
 }
 
 function Invoke-AcaoLinha([string]$Id, [int]$Zona) {
+    $c = Get-Conta $Id
+    if ($c -and $c.Tipo -eq 'Microsoft') {
+        switch ($Zona) {
+            1 { Open-PimConta $c }
+            3 { Open-TrocaSenhaMicrosoft $c }
+            4 { Invoke-AcaoHub 'Remover' $Id }
+        }
+        return
+    }
     switch ($Zona) {
         1 { Invoke-AcaoHub 'Verificar' $Id }
         2 { if (Test-MonitorAtivo $Id) { Invoke-AcaoHub 'Parar' $Id } else { Set-MensagemHub 'O monitor desta conta já está parado.' } }
@@ -3609,7 +3689,15 @@ function Invoke-AcaoLinha([string]$Id, [int]$Zona) {
     }
 }
 
-function Get-DicaAcao([int]$Zona, [bool]$Ativo) {
+function Get-DicaAcao([int]$Zona, [bool]$Ativo, [bool]$Microsoft = $false) {
+    if ($Microsoft) {
+        switch ($Zona) {
+            1 { return 'Ativar funções (PIM) no portal, no navegador desta conta' }
+            3 { return 'Trocar a senha na página da Microsoft' }
+            4 { return 'Remover conta' }
+            default { return '' }
+        }
+    }
     switch ($Zona) {
         1 { if ($Ativo) { 'Verificar agora' } else { 'Iniciar monitor e verificar' } }
         2 { if ($Ativo) { 'Parar monitor' } else { 'Monitor parado' } }
@@ -4326,7 +4414,7 @@ function Export-BackupCofre {
         $contas = foreach ($c in Get-Contas) {
             $s = $null
             if ($c.SenhaCifrada -or $c.SenhaPendente) { $s = Get-SenhaConta $c.Id; $nSenhas++ }
-            [ordered]@{ Usuario = $c.Usuario; Dominio = $c.Dominio; Controlador = $c.Controlador; RunasUsuario = $c.RunasUsuario; Monitorar = [bool]$c.Monitorar; Etiqueta = $c.Etiqueta; Senha = $s }
+            [ordered]@{ Usuario = $c.Usuario; Dominio = $c.Dominio; Tipo = $c.Tipo; Controlador = $c.Controlador; RunasUsuario = $c.RunasUsuario; Monitorar = [bool]$c.Monitorar; Etiqueta = $c.Etiqueta; Senha = $s }
         }
         $conteudo = [ordered]@{ App = 'Senha AD'; Versao = $VersaoApp; Criado = (Get-Date).ToString('o'); Computador = $env:COMPUTERNAME; Contas = @($contas); Preferencias = (Get-Preferencias) }
         $bytes = [System.Text.Encoding]::UTF8.GetBytes(($conteudo | ConvertTo-Json -Depth 6))
@@ -4391,6 +4479,7 @@ function Import-BackupCofre {
             if (-not $c) { $c = [ordered]@{ Id = $id; Monitorar = [bool]$a.Monitorar } }
             $c.Usuario = $a.Usuario; $c.Dominio = $a.Dominio; $c.Controlador = [string]$a.Controlador; $c.RunasUsuario = [string]$a.RunasUsuario
             if ($a.Etiqueta) { $c.Etiqueta = [string]$a.Etiqueta }
+            if ($a.Tipo) { $c.Tipo = [string]$a.Tipo }
             Save-Conta $c
             if ($a.Senha) { Save-SenhaConta $id ([string]$a.Senha) }
         }
@@ -5955,7 +6044,210 @@ function Show-MenuFerramentas {
     [void]$m.Items.Add('-')
     [void]$m.Items.Add('Exportar diagnóstico…', $null, { Export-Diagnostico })
     [void]$m.Items.Add('Abrir pasta de registros', $null, { if (-not (Test-Path $DirLogs)) { New-Item -ItemType Directory $DirLogs -Force | Out-Null }; Start-Process explorer.exe $DirLogs })
+    [void]$m.Items.Add('-')
+    [void]$m.Items.Add('Conta Microsoft (Entra ID)…', (& $ic 'usuario'), { Show-ContaMicrosoft })
     Show-MenuTitulo $m $script:Hub.Ferramentas
+}
+#endregion
+
+#region ============================ Conta Microsoft (Entra ID) ============================
+<#
+  3.15.0: troca da senha da conta Microsoft (Entra ID / Microsoft 365) da pessoa logada no Windows.
+  Dois caminhos, escolhidos conforme o tipo da conta:
+    - Conta SINCRONIZADA do AD (identidade híbrida): a senha "de verdade" mora no AD. Trocar a senha da conta
+      do AD correspondente (fluxo normal do Senha AD) já muda a senha Microsoft; a sincronização da TI
+      (Entra Connect) leva alguns minutos. Esse é o caminho recomendado e não depende de nada novo.
+    - Página oficial da Microsoft (mysignins): troca direto na nuvem, com o login único do Windows.
+      Em conta sincronizada só funciona se a TI tiver habilitado o write-back de senha (SSPR).
+  Troca via API (Microsoft Graph /me/changePassword) exigiria um registro de aplicativo no tenant com
+  consentimento de administrador (Directory.AccessAsUser.All); por isso não é feita aqui.
+#>
+$UrlTrocaMicrosoft = 'https://mysignins.microsoft.com/security-info/password/change'
+$UrlRedefinirMicrosoft = 'https://passwordreset.microsoftonline.com/'
+
+function Get-IdentidadeWindows {
+    <# Rápido (sem dsregcmd): quem está logado e se é uma conta de nuvem sincronizada de um domínio AD. #>
+    $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $r = @{ Nome = $id.Name; Nuvem = ($id.User.Value -like 'S-1-12-1-*'); NetBIOS = ''; Sam = ''; Sincronizada = $false }
+    if ($id.Name -match '^([^\\]+)\\(.+)$') { $r.NetBIOS = $Matches[1]; $r.Sam = $Matches[2] }
+    # conta só de nuvem aparece como AzureAD\Nome; sincronizada aparece como DOMINIO\usuario
+    $r.Sincronizada = $r.Nuvem -and $r.NetBIOS -and $r.NetBIOS -ne 'AzureAD'
+    return $r
+}
+
+function Get-ContaEntraVinculada($Ident = $null) {
+    <# Conta cadastrada no painel que é a origem (no AD) da conta Microsoft logada, se houver. #>
+    if (-not $Ident) { $Ident = Get-IdentidadeWindows }
+    if (-not $Ident.Sincronizada) { return $null }
+    Get-Contas | Where-Object {
+        $_.Usuario -ieq $Ident.Sam -and ($_.Dominio -ieq $Ident.NetBIOS -or ($_.Dominio -split '\.')[0] -ieq $Ident.NetBIOS)
+    } | Select-Object -First 1
+}
+
+function Test-ContaVinculadaEntra($C) {
+    try { $v = Get-ContaEntraVinculada; return [bool]($v -and $v.Id -eq $C.Id) } catch { return $false }
+}
+
+function Get-InfoEntra {
+    <# Completo: identidade + dados do ingresso no Entra (dsregcmd) + UPN. #>
+    $i = Get-IdentidadeWindows
+    $i.Ingressada = $false; $i.Tenant = ''; $i.Prt = $false; $i.Upn = ''
+    try {
+        foreach ($l in @(& dsregcmd.exe /status)) {
+            if ($l -match '^\s*AzureAdJoined\s*:\s*(\w+)') { $i.Ingressada = ($Matches[1] -eq 'YES') }
+            elseif ($l -match '^\s*TenantName\s*:\s*(.+?)\s*$') { $i.Tenant = $Matches[1] }
+            elseif ($l -match '^\s*AzureAdPrt\s*:\s*(\w+)') { $i.Prt = ($Matches[1] -eq 'YES') }
+        }
+    } catch { Write-Log ('dsregcmd indisponível: ' + $_.Exception.Message) 'AVISO' }
+    try { $u = [string](@(& whoami.exe /upn) -join ''); if ($u -match '@') { $i.Upn = $u.Trim() } } catch { }
+    $i.Vinculada = Get-ContaEntraVinculada $i
+    return $i
+}
+
+function Open-PaginaMicrosoft([string]$Url, [string]$Motivo) {
+    Write-Log "Conta Microsoft: abrindo página oficial ($Motivo)"
+    try { Start-Process $Url } catch {
+        Write-Log ('Falha ao abrir o navegador: ' + (Format-ErroLog $_)) 'ERRO'
+        [System.Windows.Forms.Clipboard]::SetText($Url)
+        [void](Show-Confirmacao 'Navegador indisponível' "Não consegui abrir o navegador. O endereço foi copiado:`r`n$Url" 2 'OK' -SemCancelar)
+    }
+}
+
+# ---------- Contas Microsoft cadastradas (ex.: admin @empresa.onmicrosoft.com): navegador separado por conta ----------
+# A ativação do PIM e a troca de senha só podem ser feitas no portal (o tenant não libera a API Graph para isso).
+# Cada conta ganha um Edge com pasta de dados própria: a sessão (login + MFA) fica guardada ali, sem se misturar
+# com a conta principal do Windows nem com o navegador do dia a dia.
+$UrlPimFuncoes = 'https://portal.azure.com/?feature.msaljs=true#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/aadmigratedroles/provider/aadroles'
+
+function Get-CaminhoEdge {
+    foreach ($raiz in 'HKCU:', 'HKLM:') {
+        try { $p = (Get-ItemProperty "$raiz\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe" -ErrorAction Stop).'(default)'; if ($p -and (Test-Path $p)) { return $p } } catch { }
+    }
+    foreach ($p in @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")) { if (Test-Path $p) { return $p } }
+    return $null
+}
+
+function Get-PastaNavegadorConta($C) { Join-Path (Join-Path $env:LOCALAPPDATA 'SenhaAD\navegador') ($C.Id -replace '[^\w.@-]', '_') }
+
+function Get-UpnConta($C) { "$($C.Usuario)@$($C.Dominio)" }
+
+function Open-NavegadorConta($C, [string]$Url, [string]$Motivo) {
+    if (-not $C) { return }
+    $upn = Get-UpnConta $C
+    $edge = Get-CaminhoEdge
+    if (-not $edge) {
+        Write-Log "Conta Microsoft ${upn}: Edge não encontrado; abrindo no navegador padrão ($Motivo)" 'AVISO'
+        Open-PaginaMicrosoft $Url $Motivo
+        if ($script:Hub) { Set-MensagemHub "Edge não encontrado: abri no navegador padrão. Se entrar com a conta principal, troque para $upn." $Cor.Alerta }
+        return
+    }
+    $pasta = Get-PastaNavegadorConta $C
+    $primeira = -not (Test-Path $pasta)
+    if ($primeira) { New-Item -ItemType Directory $pasta -Force | Out-Null }
+    try {
+        Start-Process -FilePath $edge -ArgumentList @("--user-data-dir=`"$pasta`"", '--no-first-run', '--no-default-browser-check', '--new-window', "`"$Url`"")
+        Write-Log "Conta Microsoft ${upn}: navegador próprio aberto ($Motivo)$(if ($primeira) { ', primeira vez' })"
+    } catch {
+        Write-Log ("Falha ao abrir o Edge da conta ${upn}: " + (Format-ErroLog $_)) 'ERRO'
+        Open-PaginaMicrosoft $Url $Motivo
+        return
+    }
+    if ($script:Hub) {
+        if ($primeira) {
+            try { [System.Windows.Forms.Clipboard]::SetText($upn) } catch { }
+            Set-MensagemHub "Navegador próprio de $upn aberto. Na primeira vez, entre com essa conta (o usuário já foi copiado) e faça o MFA: o login fica guardado só nesse navegador." $Cor.Ok
+        } else {
+            Set-MensagemHub "Abrindo $Motivo no navegador de $upn." $Cor.Texto
+        }
+    }
+}
+
+function Open-PimConta($C) { Open-NavegadorConta $C $UrlPimFuncoes 'as funções do PIM' }
+
+function Open-TrocaSenhaMicrosoft($C) { Open-NavegadorConta $C $UrlTrocaMicrosoft 'a troca de senha' }
+
+function Clear-NavegadorConta($C, [switch]$Silencioso) {
+    <# Apaga a pasta do navegador da conta (sessão, cookies). Fecha antes as janelas abertas por ela. #>
+    if (-not $C) { return }
+    $pasta = Get-PastaNavegadorConta $C
+    if (-not (Test-Path $pasta)) { if (-not $Silencioso) { Set-MensagemHub 'Este navegador ainda não tem login guardado.' }; return }
+    if (-not $Silencioso -and -not (Show-Confirmacao 'Limpar login guardado' "Apagar a sessão guardada no navegador de $(Get-UpnConta $C)? As janelas dele serão fechadas e no próximo uso será preciso entrar de novo (com MFA)." 2 'Limpar')) { return }
+    try {
+        Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" -ErrorAction Stop |
+            Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($pasta, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    } catch { }
+    Start-Sleep -Milliseconds 800
+    try {
+        Remove-Item -LiteralPath $pasta -Recurse -Force -ErrorAction Stop
+        Write-Log "Conta Microsoft $($C.Id): login guardado do navegador apagado"
+        if (-not $Silencioso) { Set-MensagemHub "Login guardado de $(Get-UpnConta $C) apagado." $Cor.Ok }
+    } catch {
+        Write-Log ("Falha ao apagar a pasta do navegador de $($C.Id): " + (Format-ErroLog $_)) 'AVISO'
+        if (-not $Silencioso) { Set-MensagemHub 'Não consegui apagar tudo (alguma janela ainda aberta?). Feche o navegador desta conta e tente de novo.' $Cor.Alerta }
+    }
+}
+
+function Show-ContaMicrosoft {
+    $info = Get-InfoEntra
+    $v = $info.Vinculada
+    Write-Log "Conta Microsoft: ingressada=$($info.Ingressada) nuvem=$($info.Nuvem) sincronizada=$($info.Sincronizada) vinculada=$(if ($v) { $v.Id } else { '-' })"
+
+    $W = D 460; $P = D 22; $Larg = $W - 2 * $P
+    $f = New-Object SenhaAD.DarkForm
+    $f.Radius = D 14; $f.Width = $W; $f.Height = D 300
+    $f.TopMost = $true; $f.ShowInTaskbar = $true; $f.Text = 'Conta Microsoft'
+    $f.Controls.Add((New-Fechar $W $P))
+    $tit = New-Rotulo 'Conta Microsoft (Entra ID)' $P $P ($Larg - (D 24)) 11.25 'Bold' $Cor.Titulo
+    $f.Controls.Add($tit)
+
+    $tipo = if (-not $info.Nuvem) { 'conta local ou de domínio (não é uma conta Microsoft)' }
+            elseif ($info.Sincronizada) { "sincronizada do AD ($($info.NetBIOS)\$($info.Sam))" }
+            else { 'somente na nuvem' }
+    $dados = "Conta: $(if ($info.Upn) { $info.Upn } else { $info.Nome })`r`n" +
+             "Organização: $(if ($info.Tenant) { $info.Tenant } else { '—' })`r`n" +
+             "Tipo: $tipo"
+    $lDados = New-Rotulo $dados $P ($tit.Bottom + (D 10)) $Larg 9.25 'Regular' $Cor.Suave
+    $f.Controls.Add($lDados)
+
+    if ($v) {
+        $expl = "A senha desta conta Microsoft é a mesma da conta do AD $($v.Usuario) ($($v.Dominio)), que já está no painel. " +
+                'Troque por ela: a nova senha passa a valer no Microsoft 365 (Outlook, Teams, OneDrive) em alguns minutos, ' +
+                'quando a sincronização da TI rodar. Até lá, alguns apps podem ainda pedir a senha antiga.'
+    } elseif ($info.Sincronizada) {
+        $expl = "A senha desta conta Microsoft vem da conta do AD $($info.Sam) (domínio $($info.NetBIOS)), que ainda não está no painel. " +
+                'Cadastre essa conta (botão +) e use "Alterar senha" nela: é o caminho mais garantido. ' +
+                'A página da Microsoft só troca conta sincronizada se a TI tiver habilitado o write-back de senha.'
+    } elseif ($info.Nuvem) {
+        $expl = 'Esta conta existe só na nuvem: a troca é feita na página oficial da Microsoft, já entrando com o login do Windows.'
+    } else {
+        $expl = 'O Windows não está conectado com uma conta Microsoft (Entra ID). Use a página oficial da Microsoft e entre com sua conta corporativa.'
+    }
+    $lExpl = New-Rotulo $expl $P ($lDados.Bottom + (D 12)) $Larg 9.75 'Regular' $Cor.Texto
+    $f.Controls.Add($lExpl)
+
+    $y = $lExpl.Bottom + (D 18)
+    if ($v) {
+        $bAD = New-Botao "Trocar a senha (pela conta do AD $($v.Usuario))" $P $y $Larg -Primario
+        $bAD.Tag = $v.Id
+        $bAD.add_Click({ $id = $this.Tag; $this.FindForm().Close(); Write-Log "Conta Microsoft: troca pela conta do AD $id"; Invoke-AcaoHub 'Trocar' $id })
+        $f.Controls.Add($bAD); $y = $bAD.Bottom + (D 8)
+    }
+    $bSite = New-Botao 'Trocar no site da Microsoft' $P $y $Larg -Primario:(-not $v)
+    $bSite.add_Click({ Open-PaginaMicrosoft $UrlTrocaMicrosoft 'trocar senha' })
+    $f.Controls.Add($bSite); $y = $bSite.Bottom + (D 8)
+    $bEsq = New-Botao 'Esqueci a senha / conta bloqueada' $P $y $Larg
+    $bEsq.add_Click({ Open-PaginaMicrosoft $UrlRedefinirMicrosoft 'redefinir senha' })
+    $f.Controls.Add($bEsq)
+
+    $nota = New-Rotulo 'Nenhuma senha é enviada pelo Senha AD para a Microsoft: as páginas oficiais abrem no seu navegador.' $P ($bEsq.Bottom + (D 12)) $Larg 8.25 'Regular' $Cor.Suave
+    $f.Controls.Add($nota)
+    $f.Height = $nota.Bottom + $P
+    Set-Centro $f
+    $f.add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $this.Close() } })
+    $f.add_Shown({ $this.Activate() })
+    [void]$f.ShowDialog()
+    $f.Dispose()
 }
 #endregion
 
@@ -6046,14 +6338,26 @@ function Show-MenuLinhaHub([string]$Id) {
     $m = New-Object System.Windows.Forms.ContextMenuStrip
     $ativo = Test-MonitorAtivo $Id
     $cab = $m.Items.Add("$($c.Usuario) ($($c.Dominio))"); $cab.Enabled = $false
-    foreach ($op in @(
+    $ehMs = ($c.Tipo -eq 'Microsoft')
+    if ($ehMs) {
+        foreach ($op in @(@('Ativar funções (PIM)…', 'Pim'), @('Trocar senha (página da Microsoft)…', 'Trocar'))) {
+            $it = $m.Items.Add($op[0]); $it.Tag = "$Id|$($op[1])"
+            $it.add_Click({ $pp = $this.Tag -split '\|', 2; Invoke-AcaoHub $pp[1] $pp[0] })
+        }
+        $nv = $m.Items.Add('Abrir o navegador desta conta'); $nv.Tag = $Id
+        $nv.add_Click({ Open-NavegadorConta (Get-Conta $this.Tag) 'https://myaccount.microsoft.com/' 'minha conta' })
+        $lp = $m.Items.Add('Limpar o login guardado deste navegador…'); $lp.Tag = $Id
+        $lp.add_Click({ Clear-NavegadorConta (Get-Conta $this.Tag) })
+    }
+    $opsAD = if ($ehMs) { @() } else { @(
         @($(if ($ativo) { 'Verificar agora' } else { 'Iniciar monitor e verificar' }), 'Verificar'),
-        @('Parar monitor', 'Parar'), @('Alterar senha', 'Trocar'))) {
+        @('Parar monitor', 'Parar'), @('Alterar senha', 'Trocar')) }
+    foreach ($op in $opsAD) {
         $it = $m.Items.Add($op[0]); $it.Tag = "$Id|$($op[1])"
         if ($op[1] -eq 'Parar' -and -not $ativo) { $it.Enabled = $false }
         $it.add_Click({ $pp = $this.Tag -split '\|', 2; Invoke-AcaoHub $pp[1] $pp[0] })
     }
-    $ed = $m.Items.Add('Editar detalhes (controlador, runas, senha, etiqueta)…'); $ed.Tag = $Id; $ed.add_Click({ Open-Cadastro $this.Tag })
+    $ed = $m.Items.Add($(if ($ehMs) { 'Editar detalhes (senha, etiqueta)…' } else { 'Editar detalhes (controlador, runas, senha, etiqueta)…' })); $ed.Tag = $Id; $ed.add_Click({ Open-Cadastro $this.Tag })
     Add-MenuEtiqueta $m $Id
     $rm = $m.Items.Add('Remover conta'); $rm.Tag = $Id; $rm.add_Click({ Invoke-AcaoHub 'Remover' $this.Tag })
     [void]$m.Items.Add('-')
@@ -6467,7 +6771,7 @@ function Show-Hub {
         $nome = $this.Columns[$_.ColumnIndex].Name
         if ($nome -eq 'Acoes') {
             $ac = $this.Rows[$_.RowIndex].Cells[$_.ColumnIndex].Value
-            $_.ToolTipText = Get-DicaAcao ([SenhaAD.AcoesCell]::HoverZona) ([bool]$ac.Ativo)
+            $_.ToolTipText = Get-DicaAcao ([SenhaAD.AcoesCell]::HoverZona) ([bool]$ac.Ativo) ([bool]$ac.Microsoft)
         } elseif ($nome -in 'Usuario', 'Dominio' -and -not $script:Hub.Mini) { $_.ToolTipText = 'Clique para editar (Enter confirma, Esc cancela)' }
         elseif ($nome -eq 'Vencimento') { $id = $this.Rows[$_.RowIndex].Tag; if ($script:Hub.DicasVenc -and $script:Hub.DicasVenc.ContainsKey($id)) { $_.ToolTipText = $script:Hub.DicasVenc[$id] } }
         elseif ($nome -eq 'Situacao') {
@@ -6504,6 +6808,14 @@ function Show-Hub {
         $row = $this.Rows[$_.RowIndex]
         $c = Get-Conta $row.Tag
         if (-not $c) { return }
+        if ($c.Tipo -eq 'Microsoft') {
+            # conta Microsoft não tem monitor do AD: volta o interruptor e explica
+            if ([bool]$row.Cells[0].Value) {
+                $script:Hub.Carregando = $true; try { $row.Cells[0].Value = $false } finally { $script:Hub.Carregando = $false }
+                Set-MensagemHub "$($c.Usuario) é uma conta Microsoft (só nuvem): não há monitor do AD. Use o escudo para ativar as funções (PIM)." $Cor.Alerta
+            }
+            return
+        }
         $c.Monitorar = [bool]$row.Cells[0].Value
         Save-Conta $c
         if ($c.Monitorar) { Set-MensagemHub "Iniciando o monitor de $($c.Usuario)…" $Cor.Texto; [void](Start-ViaRunas $c) }
@@ -6715,6 +7027,15 @@ function Invoke-AcaoHub([string]$AcaoHub, [string]$Id = '') {
     $c = if ($Id) { Get-Conta $Id } else { Get-ContaSelecionada }
     if (-not $c) { return }
     if ($AcaoHub -eq 'Copiar') { Copy-SenhaConta $c.Id; return }
+    if ($c.Tipo -eq 'Microsoft' -and $AcaoHub -ne 'Remover') {
+        # conta Microsoft (Entra ID, só nuvem): nada passa pelo AD nem pelo monitor
+        switch ($AcaoHub) {
+            { $_ -in 'Iniciar', 'Verificar', 'Pim' } { Open-PimConta $c }
+            'Trocar' { Open-TrocaSenhaMicrosoft $c }
+            'Parar' { Set-MensagemHub "$($c.Usuario) é uma conta Microsoft: não há monitor para parar." }
+        }
+        return
+    }
     $ativo = Test-MonitorAtivo $c.Id
     switch ($AcaoHub) {
         'Iniciar' {
@@ -6737,6 +7058,7 @@ function Invoke-AcaoHub([string]$AcaoHub, [string]$Id = '') {
         'Remover' {
             if (-not (Show-Confirmacao 'Remover conta' "Remover a conta $($c.Usuario) ($($c.Dominio)) do painel? O monitor dela será encerrado." 2 'Remover')) { return }
             if ($ativo) { [void](Send-Sinal $c.Id 'Sair'); Start-Sleep -Milliseconds 1200 }
+            if ($c.Tipo -eq 'Microsoft') { Clear-NavegadorConta $c -Silencioso }   # a sessão guardada sai junto com a conta
             Remove-Conta $c.Id
             Add-Notificacao 'exclusao' "Conta removida: $($c.Usuario)" "$($c.Usuario) ($($c.Dominio)) saiu do painel." 2
             $script:Hub.Selecionado = $null
