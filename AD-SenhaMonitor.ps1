@@ -37,11 +37,15 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.14.2'
+$VersaoApp = '3.14.3'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.14.3' = @(
+        'Correção: o erro "A logon request contained an invalid logon type value" (1367) interrompia as tentativas na conta elcorp.group. Agora qualquer recusa passa para a próxima forma, e há duas formas novas: domínio nulo (exatamente como o runas /netonly /user:usuario faz) e domínio junto do usuário (dominio\usuario). A que funcionar fica guardada para a conta.',
+        'Diagnóstico: o log registra cada forma tentada (usuário, domínio e código de erro), e a mensagem final lista todas as tentativas.'
+    )
     '3.14.2' = @(
         'Correção: contas de alguns domínios (ex.: elcorp.group) não iniciavam o monitor, com o erro "The validation information class requested was invalid". Em estações Full Entra ID, quando o domínio da conta também é um domínio do tenant, o Windows mandava a credencial para o login de nuvem. Agora o programa tenta também a forma do runas /netonly sem domínio (e o nome curto do domínio), guarda a que funcionou e a usa direto nas próximas vezes.'
     )
@@ -4981,14 +4985,16 @@ function Start-SessaoRede($C, [System.Security.SecureString]$Senha, [string]$App
     elseif ($usuario -match '@') { [void]$formas.Add(@{ Nome = 'UPN'; U = $usuario; D = $null }) }
     else {
         if ($dominio -and $dominio -ne '.') { [void]$formas.Add(@{ Nome = 'Dominio'; U = $usuario; D = $dominio }) }
-        [void]$formas.Add(@{ Nome = 'SemDominio'; U = $usuario; D = '' })                      # = runas /netonly /user:usuario
+        [void]$formas.Add(@{ Nome = 'Nulo'; U = $usuario; D = $null })                          # = runas /netonly /user:usuario (domínio NULO, não vazio)
         if ($dominio -match '\.') { [void]$formas.Add(@{ Nome = 'NetBIOS'; U = $usuario; D = ($dominio -split '\.')[0].ToUpper() }) }
+        if ($dominio -match '\.') { [void]$formas.Add(@{ Nome = 'DominioNoUsuario'; U = "$($dominio)\$usuario"; D = $null }) }
+        [void]$formas.Add(@{ Nome = 'SemDominio'; U = $usuario; D = '' })
     }
     $k = Join-Path (Join-Path $ChaveReg 'Contas') $C.Id
     $pref = ''
     try { $pref = [string](Get-ItemProperty $k -Name FormaLogon -ErrorAction SilentlyContinue).FormaLogon } catch { }
     $ordem = @($formas | Where-Object { $_.Nome -eq $pref }) + @($formas | Where-Object { $_.Nome -ne $pref })
-    $ultimo = $null
+    $ultimo = $null; $tentativas = @()
     foreach ($fm in $ordem) {
         try {
             $procId = [SenhaAD.NetOnly]::Iniciar($fm.U, $fm.D, $Senha, $App, $Linha, $Pasta)
@@ -4998,13 +5004,14 @@ function Start-SessaoRede($C, [System.Security.SecureString]$Senha, [string]$App
         } catch {
             $base = $_.Exception.GetBaseException()
             $cod = if ($base -is [System.ComponentModel.Win32Exception]) { $base.NativeErrorCode } else { 0 }
-            Write-Log "Sessão de rede de $($C.Id): forma '$($fm.Nome)' recusada pelo Windows (erro $cod): $($base.Message)" 'AVISO'
-            $ultimo = $_
-            # 1348 classe de validação inválida (provedor de nuvem), 1326 logon, 1311 sem servidor, 1355 domínio, 87 parâmetro
-            if ($cod -notin 1348, 1326, 1311, 1355, 87, 1312, 1317) { throw }
+            Write-Log "Sessão de rede de $($C.Id): forma '$($fm.Nome)' (usuário '$($fm.U)', domínio '$(if ($null -eq $fm.D) { '<nulo>' } else { $fm.D })') recusada pelo Windows (erro $cod): $($base.Message)" 'AVISO'
+            $ultimo = $_; $tentativas += "$($fm.Nome)=$cod"
+            # 3.14.3: qualquer recusa do logon passa para a próxima forma (ex.: 1348 provedor de nuvem, 1367 tipo de logon);
+            # só para de vez se o serviço Logon secundário estiver desativado (1058) ou o programa não existir (2)
+            if ($cod -in 1058, 1068, 2, 0) { throw }
         }
     }
-    throw $ultimo
+    throw "O Windows recusou todas as formas de abrir a sessão de rede ($($tentativas -join ', ')). Detalhe da última: $($ultimo.Exception.GetBaseException().Message)"
 }
 
 function Start-MonitorConta($C, [string]$AcaoInicial = '', [switch]$PedirSenha) {
