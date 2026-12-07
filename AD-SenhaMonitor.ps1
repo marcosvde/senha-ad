@@ -37,11 +37,14 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.14.1'
+$VersaoApp = '3.14.2'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.14.2' = @(
+        'Correção: contas de alguns domínios (ex.: elcorp.group) não iniciavam o monitor, com o erro "The validation information class requested was invalid". Em estações Full Entra ID, quando o domínio da conta também é um domínio do tenant, o Windows mandava a credencial para o login de nuvem. Agora o programa tenta também a forma do runas /netonly sem domínio (e o nome curto do domínio), guarda a que funcionou e a usa direto nas próximas vezes.'
+    )
     '3.14.1' = @(
         'Melhoria: topo do painel reorganizado como em outros aplicativos. A barra de título tem só o nome e, à direita, ícones discretos (sino, configurações e mais), separados dos botões da janela.',
         'Melhoria: "+ Nova conta" foi para o início da barra da lista, ao lado da busca (que ficou maior e mostra o que dá para buscar) e do filtro de etiquetas; o status das ações aparece no fim dessa barra.',
@@ -4962,6 +4965,48 @@ function ConvertTo-SenhaSegura([string]$Texto) {
     return $seg
 }
 
+function Start-SessaoRede($C, [System.Security.SecureString]$Senha, [string]$App, [string]$Linha, [string]$Pasta) {
+    <#
+      Abre a sessão "só de rede" tentando formas equivalentes de informar o domínio.
+      Motivo (3.14.2): em estações Full Entra ID, quando o domínio da conta é também um domínio do tenant
+      (ex.: elcorp.group), o Windows encaminha a credencial ao provedor de nuvem e recusa com
+      1348 "The validation information class requested was invalid". O runas /netonly /user:usuario
+      (sem domínio) não passa por esse caminho, então a 2ª forma imita exatamente isso.
+      A forma que funcionou fica guardada por conta e passa a ser a primeira das próximas vezes.
+    #>
+    $usuario = if ($C.RunasUsuario) { $C.RunasUsuario } else { $C.Usuario }
+    $dominio = $C.Dominio
+    $formas = New-Object System.Collections.ArrayList
+    if ($usuario -match '^([^\\]+)\\(.+)$') { [void]$formas.Add(@{ Nome = 'DOMINIO\usuario'; U = $Matches[2]; D = $Matches[1] }) }
+    elseif ($usuario -match '@') { [void]$formas.Add(@{ Nome = 'UPN'; U = $usuario; D = $null }) }
+    else {
+        if ($dominio -and $dominio -ne '.') { [void]$formas.Add(@{ Nome = 'Dominio'; U = $usuario; D = $dominio }) }
+        [void]$formas.Add(@{ Nome = 'SemDominio'; U = $usuario; D = '' })                      # = runas /netonly /user:usuario
+        if ($dominio -match '\.') { [void]$formas.Add(@{ Nome = 'NetBIOS'; U = $usuario; D = ($dominio -split '\.')[0].ToUpper() }) }
+    }
+    $k = Join-Path (Join-Path $ChaveReg 'Contas') $C.Id
+    $pref = ''
+    try { $pref = [string](Get-ItemProperty $k -Name FormaLogon -ErrorAction SilentlyContinue).FormaLogon } catch { }
+    $ordem = @($formas | Where-Object { $_.Nome -eq $pref }) + @($formas | Where-Object { $_.Nome -ne $pref })
+    $ultimo = $null
+    foreach ($fm in $ordem) {
+        try {
+            $procId = [SenhaAD.NetOnly]::Iniciar($fm.U, $fm.D, $Senha, $App, $Linha, $Pasta)
+            if ($fm.Nome -ne $pref) { try { Set-ItemProperty $k -Name FormaLogon -Value $fm.Nome } catch { } }
+            if ($fm -ne $ordem[0]) { Write-Log "Sessão de rede de $($C.Id) aberta na forma '$($fm.Nome)' (a forma anterior foi recusada pelo Windows)" }
+            return $procId
+        } catch {
+            $base = $_.Exception.GetBaseException()
+            $cod = if ($base -is [System.ComponentModel.Win32Exception]) { $base.NativeErrorCode } else { 0 }
+            Write-Log "Sessão de rede de $($C.Id): forma '$($fm.Nome)' recusada pelo Windows (erro $cod): $($base.Message)" 'AVISO'
+            $ultimo = $_
+            # 1348 classe de validação inválida (provedor de nuvem), 1326 logon, 1311 sem servidor, 1355 domínio, 87 parâmetro
+            if ($cod -notin 1348, 1326, 1311, 1355, 87, 1312, 1317) { throw }
+        }
+    }
+    throw $ultimo
+}
+
 function Start-MonitorConta($C, [string]$AcaoInicial = '', [switch]$PedirSenha) {
     <#
       Inicia o monitor da conta numa sessão "só de rede" (como runas /netonly), sem console:
@@ -5005,13 +5050,9 @@ function Start-MonitorConta($C, [string]$AcaoInicial = '', [switch]$PedirSenha) 
         $extra = "-Conta $($C.Id)" + $(if ($AcaoInicial) { " -Acao $AcaoInicial" } else { '' })
         $cmd = Get-AutoComando 'Monitor' $extra
         $linha = '"{0}" {1}' -f $cmd.Arquivo, $cmd.Args
-        $usuario = if ($C.RunasUsuario) { $C.RunasUsuario } else { $C.Usuario }
-        $dominio = $C.Dominio
-        if ($usuario -match '^([^\\]+)\\(.+)$') { $dominio = $Matches[1]; $usuario = $Matches[2] }
-        elseif ($usuario -match '@') { $dominio = $null }
         $pasta = Split-Path $cmd.Arquivo -Parent
         if ($PSCommandPath) { $pasta = Split-Path $PSCommandPath -Parent }
-        $procId = [SenhaAD.NetOnly]::Iniciar($usuario, $dominio, $seg, $cmd.Arquivo, $linha, $pasta)
+        $procId = Start-SessaoRede $C $seg $cmd.Arquivo $linha $pasta
         Write-Log "Monitor de $($C.Id) iniciado sem console (sessão só de rede, PID $procId)$(if ($AcaoInicial) { ", ação $AcaoInicial" })"
         Add-Notificacao 'monitor' "Monitor de $($C.Usuario) iniciado" "$($C.Usuario) ($($C.Dominio))" 0 "conta:$($C.Id)"
         return $true
