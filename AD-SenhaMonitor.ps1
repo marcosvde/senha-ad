@@ -37,11 +37,23 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.16.0'
+$VersaoApp = '3.17.0'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.17.0' = @(
+        'Novo: kit de recuperação da senha mestra. Ao criar (ou trocar) a senha mestra, um código de recuperação é mostrado uma única vez — guarde-o. Esquecendo a senha, "Esqueci a senha mestra" (em Proteção do cofre) usa esse código para recuperar o acesso e definir uma senha nova, sem perder as senhas já guardadas. Importante: isso resolve esquecimento na mesma máquina; para trocar de computador, continue usando Exportar/Importar backup (as senhas também ficam protegidas pelo Windows da máquina atual).',
+        'Correção: colocar o programa em modo miniatura não bloqueava o cofre como minimizar de verdade ou Win+L já faziam — agora bloqueia também.',
+        'Melhoria: a senha escondida na lista agora aparece com um efeito de desfoque no lugar dos pontinhos.',
+        'Melhoria: o botão de excluir conta ficava sempre visível na coluna Ações; agora só aparece ao passar o mouse na linha.',
+        'Melhoria: os ícones de ação (play, pausa, sino, etc.) reagem ao passar o mouse; um som minimalista opcional pode acompanhar os cliques (desligado por padrão — ligue em Notificações).',
+        'Melhoria: o botão "Etiquetas" saiu da barra de busca (não fazia mais sentido ali); o filtro por etiqueta continua no menu ⋯.',
+        'Melhoria: o menu de Configurações (engrenagem) ganhou uma janela própria, com barra lateral de categorias em vez do menu em lista.',
+        'Melhoria: faixa fixa no rodapé do painel mostra, em tempo real, um resumo e um ponto colorido por conta com a situação atual; fica parada quando nada muda.',
+        'Novo: a lupa da busca agora guarda as últimas buscas e oferece filtros rápidos (com problema, em atenção, parados, sem etiqueta); também aceita "status:erro", "status:atencao", "status:ok", "status:parado" e "etiqueta:nome" digitados direto na busca.',
+        'Melhoria: o pacote (.zip) baixado agora mostra só o "Instalar" na raiz, com o ícone do programa; os demais arquivos ficam numa subpasta.'
+    )
     '3.16.0' = @(
         'Melhoria: na coluna Etiqueta, um clique mostra um menu para filtrar pela etiqueta da conta, trocar para outra já usada ou criar uma nova — sem precisar abrir a edição da conta.',
         'Correção: a janela de atualização disponível podia ficar com os botões sobrepostos ao texto de progresso/erro durante o download. Agora o rodapé se reorganiza sozinho conforme o texto acima dele muda de tamanho.',
@@ -686,7 +698,7 @@ namespace SenhaAD
         public Color FillHover = Color.FromArgb(92, 92, 92);
         public Color TextColor = Color.White;
         public int Radius = 8;
-        bool hover;
+        protected bool Hover;   // 3.17.0: protegido para a IconButton dar um leve "pop" no ícone ao passar o mouse
 
         public RoundButton()
         {
@@ -706,15 +718,15 @@ namespace SenhaAD
         }
 
         protected override bool ShowFocusCues { get { return false; } }
-        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseEnter(EventArgs e) { Hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { Hover = false; Invalidate(); base.OnMouseLeave(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent != null ? Parent.BackColor : BackColor);
-            Color f = Enabled ? (hover ? FillHover : Fill) : Color.FromArgb(60, 60, 60);
+            Color f = Enabled ? (Hover ? FillHover : Fill) : Color.FromArgb(60, 60, 60);
             using (GraphicsPath p = Kit.Round(new RectangleF(0, 0, Width - 1, Height - 1), Radius))
             using (SolidBrush b = new SolidBrush(f)) { g.FillPath(b, p); }
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, Enabled ? TextColor : Color.Gray, f,
@@ -786,7 +798,9 @@ namespace SenhaAD
                 if (cache != null) cache.Dispose();
                 cache = Kit.IconeCampo(Icone, s, CorIcone); cacheTam = s; cacheCor = CorIcone;
             }
-            g.DrawImage(cache, (Width - s) / 2, (Height - s) / 2, s, s);
+            // 3.17.0: um leve "pop" no ícone ao passar o mouse — o hover fica interativo, não só a cor de fundo.
+            int sd = Hover ? (int)(s * 1.14f) : s;
+            g.DrawImage(cache, (Width - sd) / 2, (Height - sd) / 2, sd, sd);
             if (CorBadge != Color.Empty && !string.IsNullOrEmpty(BadgeTexto))
             {
                 using (Font fb = new Font("Segoe UI", Math.Max(6.5f, Height * 0.2f), FontStyle.Bold, GraphicsUnit.Pixel))
@@ -1164,9 +1178,11 @@ namespace SenhaAD
             int ini = cellBounds.X + (cellBounds.Width - 4 * Slot) / 2;
             int lado = Math.Min(Slot - 4, cellBounds.Height - 8);
             float icone = lado * 0.62f;
+            bool hoverLinha = (rowIndex == HoverLinha);
             for (int i = 0; i < 4; i++)
             {
                 if (a.Microsoft && i == 1) continue;   // conta Microsoft não tem monitor: sem botão de pausa
+                if (i == 3 && !hoverLinha) continue;   // 3.17.0: excluir fica escondido; só aparece ao passar o mouse na linha
                 RectangleF alvo = new RectangleF(ini + i * Slot + (Slot - lado) / 2f, cellBounds.Y + (cellBounds.Height - lado) / 2f, lado, lado);
                 bool hover = (rowIndex == HoverLinha && HoverZona == i + 1);
                 bool inativo = (i == 1 && !a.Ativo);
@@ -1272,6 +1288,28 @@ namespace SenhaAD
             }
         }
 
+        static void Desfoque(Graphics g, Rectangle tr, Color c)
+        {
+            // 3.17.0: "blur" decorativo no lugar dos pontinhos — bolhas arredondadas com halo, sem nenhuma
+            // relação com o texto real (nem o comprimento): não revela nada, só parece um texto borrado.
+            float h = Math.Min(tr.Height * 0.4f, 12f);
+            float x = tr.X, cy = tr.Y + tr.Height / 2f;
+            for (int i = 0; i < 9 && x < tr.Right - 6; i++)
+            {
+                float w = h * (0.7f + 0.5f * ((i * 37) % 5) / 4f);
+                RectangleF r = new RectangleF(x, cy - h / 2f, w, h);
+                for (int camada = 2; camada >= 0; camada--)
+                {
+                    float cresc = camada * h * 0.22f;
+                    RectangleF rr = RectangleF.Inflate(r, cresc, cresc);
+                    int alpha = camada == 0 ? 150 : (camada == 1 ? 70 : 30);
+                    using (GraphicsPath gp = Kit.Round(rr, rr.Height / 2f))
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, c))) { g.FillPath(b, gp); }
+                }
+                x += w + h * 0.34f;
+            }
+        }
+
         static void Copiar(Graphics g, float cx, float cy, float w, Color c)
         {
             float s = w * 0.5f, o = w * 0.16f;
@@ -1310,7 +1348,7 @@ namespace SenhaAD
             }
             else
             {
-                TextRenderer.DrawText(g, "••••••••", cellStyle.Font, tr, fc, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+                Desfoque(g, tr, fc);
             }
             float cy = cellBounds.Y + cellBounds.Height / 2f;
             float xOlho = cellBounds.Right - 4 - Botao / 2f;
@@ -1533,6 +1571,7 @@ $PrefPadrao = [ordered]@{
     ConsultaMinutos   = 30   # 3.16.0: frequência de consulta ao AD (minutos; era em dias — ficava horas desatualizado)
     Som               = 1    # tocar som nos avisos
     UsarVencimentoAD  = 0    # 1 = usa o vencimento calculado pelo próprio AD (msDS-UserPasswordExpiryTimeComputed)
+    SomInterface      = 0    # 3.17.0: som minimalista ao clicar em play/pause/renovar/excluir/revelar (desligado por padrão)
 }
 
 function Get-Preferencias {
@@ -1550,6 +1589,31 @@ function Save-Preferencias($Pref) {
     $chave = Join-Path $ChaveReg 'Notificacoes'
     if (-not (Test-Path $chave)) { New-Item $chave -Force | Out-Null }
     foreach ($k in $PrefPadrao.Keys) { Set-ItemProperty $chave -Name $k -Value ([int]$Pref[$k]) -Type DWord }
+}
+
+# 3.17.0: memória de buscas recentes (últimas 10), para o menu da lupa.
+function Get-HistoricoBusca {
+    $chave = Join-Path $ChaveReg 'Busca'
+    if (-not (Test-Path $chave)) { return @() }
+    $v = (Get-ItemProperty $chave -ErrorAction SilentlyContinue).Historico
+    if (-not $v) { return @() }
+    return @($v)
+}
+
+function Add-HistoricoBusca([string]$Termo) {
+    $Termo = $Termo.Trim()
+    if (-not $Termo -or $Termo.Length -lt 2) { return }
+    $chave = Join-Path $ChaveReg 'Busca'
+    if (-not (Test-Path $chave)) { New-Item $chave -Force | Out-Null }
+    $h = @(Get-HistoricoBusca | Where-Object { $_ -and $_ -ne $Termo })
+    $h = @($Termo) + $h
+    if ($h.Count -gt 10) { $h = $h[0..9] }
+    Set-ItemProperty $chave -Name 'Historico' -Value ([string[]]$h) -Type MultiString
+}
+
+function Clear-HistoricoBusca {
+    $chave = Join-Path $ChaveReg 'Busca'
+    Remove-Item $chave -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # Estado dos avisos por conta (qual marco já foi visto/adiado), amarrado ao pwdLastSet lido do AD:
@@ -2601,7 +2665,15 @@ function Get-PrefDaTela {
     foreach ($k in $cf.Passos.Keys) { $p[$k] = [int]$cf.Passos[$k].Tag.Valor }
     $p.Som = [int]$cf.Som.Checked
     $p.UsarVencimentoAD = [int]$cf.VencAD.Checked
+    $p.SomInterface = [int]$cf.SomInterface.Checked
     return $p
+}
+
+function Invoke-SomInterface {
+    <# 3.17.0: feedback sonoro minimalista e opcional (desligado por padrão) ao interagir com play/pause/
+       renovar/excluir/revelar senha. Usa o som do sistema, sem arquivo próprio. #>
+    if (-not $script:Pref -or -not $script:Pref.SomInterface) { return }
+    try { [System.Media.SystemSounds]::Asterisk.Play() } catch { }
 }
 
 function Update-PreviaConfig {
@@ -2675,6 +2747,10 @@ function Show-Configuracoes {
     $vencAD.Text = 'Usar o vencimento informado pelo AD (quando disponível)'; $vencAD.Checked = [bool]$pref.UsarVencimentoAD
     $vencAD.Location = New-Object System.Drawing.Point($P, $y); $vencAD.Size = New-Object System.Drawing.Size($Larg, (D 28))
     $f.Controls.Add($vencAD); $y += D 34
+    $somInterface = New-Object SenhaAD.Toggle
+    $somInterface.Text = 'Sons minimalistas ao usar os ícones (play, pausar, excluir, revelar...)'; $somInterface.Checked = [bool]$pref.SomInterface
+    $somInterface.Location = New-Object System.Drawing.Point($P, $y); $somInterface.Size = New-Object System.Drawing.Size($Larg, (D 28))
+    $f.Controls.Add($somInterface); $y += D 34
     $inicio = New-Object SenhaAD.Toggle
     $inicio.Text = 'Iniciar com o Windows'; $inicio.Checked = Test-Path (Get-CaminhoAtalhoInicio)
     $inicio.Location = New-Object System.Drawing.Point($P, $y); $inicio.Size = New-Object System.Drawing.Size($Larg, (D 28))
@@ -2697,7 +2773,7 @@ function Show-Configuracoes {
     $f.Controls.AddRange(@($bTestar, $bPadrao, $bCancelar, $bSalvar))
 
     $script:Cfg = @{
-        Form = $f; Passos = $passos; Som = $som; VencAD = $vencAD; Inicio = $inicio; Previa = $previa; PreviaPn = $previaPn
+        Form = $f; Passos = $passos; Som = $som; VencAD = $vencAD; SomInterface = $somInterface; Inicio = $inicio; Previa = $previa; PreviaPn = $previaPn
         Larg = $Larg - (D 24); Margem = $P; Botoes1 = @($bTestar, $bPadrao); Botoes2 = @($bCancelar, $bSalvar); Salvo = $false
     }
     $script:Cfg.Posicionar = {
@@ -2718,6 +2794,7 @@ function Show-Configuracoes {
         foreach ($k in $script:Cfg.Passos.Keys) { Set-Passo $script:Cfg.Passos[$k] ([int]$PrefPadrao[$k]) }
         $script:Cfg.Som.Checked = [bool]$PrefPadrao.Som
         $script:Cfg.VencAD.Checked = [bool]$PrefPadrao.UsarVencimentoAD
+        $script:Cfg.SomInterface.Checked = [bool]$PrefPadrao.SomInterface
         Update-PreviaConfig
     })
     $bTestar.add_Click({
@@ -2888,8 +2965,38 @@ function Show-MenuFiltroEtiqueta {
     [void]$m.Items.Add('-')
     $sem = $m.Items.Add('Sem etiqueta'); $sem.add_Click({ Set-FiltroEtiqueta '(sem)' })
     if (-not $lista.Count) { $dica = $m.Items.Add('Use o botão direito numa conta > Etiqueta'); $dica.Enabled = $false }
-    $b = $h.Filtro
+    # 3.17.0: sem botão próprio na barra — o menu abre ancorado no ⋯ "Mais", de onde este filtro é chamado.
+    $b = $h.Ferramentas
     $m.Show($b, (New-Object System.Drawing.Point(0, $b.Height)))
+}
+
+function Invoke-BuscaHub([string]$Texto) {
+    $h = $script:Hub
+    $h.CaixaBusca.Text = $Texto
+    $h.CaixaBusca.Focus()
+}
+
+# 3.17.0: menu da lupa — busca recente com memória e filtros inteligentes (status:/etiqueta:).
+function Show-MenuBusca {
+    $h = $script:Hub
+    $m = New-Object System.Windows.Forms.ContextMenuStrip
+    $rec = Get-HistoricoBusca
+    if ($rec.Count) {
+        $t = $m.Items.Add('Buscas recentes'); $t.Enabled = $false
+        foreach ($termo in $rec) {
+            $it = $m.Items.Add($termo); $it.Tag = $termo
+            $it.add_Click({ Invoke-BuscaHub $this.Tag })
+        }
+        [void]$m.Items.Add('-')
+        [void]$m.Items.Add('Limpar histórico', $null, { Clear-HistoricoBusca })
+    }
+    $t2 = $m.Items.Add('Filtros rápidos'); $t2.Enabled = $false
+    [void]$m.Items.Add('Com problema', $null, { Invoke-BuscaHub 'status:erro' })
+    [void]$m.Items.Add('Em atenção', $null, { Invoke-BuscaHub 'status:atencao' })
+    [void]$m.Items.Add('Parados', $null, { Invoke-BuscaHub 'status:parado' })
+    [void]$m.Items.Add('Sem etiqueta', $null, { Invoke-BuscaHub 'etiqueta:(sem)' })
+    if ($h.CaixaBusca.Text) { [void]$m.Items.Add('-'); [void]$m.Items.Add('Limpar busca', $null, { Invoke-BuscaHub '' }) }
+    $m.Show($h.Busca, (New-Object System.Drawing.Point(0, $h.Busca.Height)))
 }
 
 function Set-FiltroEtiqueta([string]$Etiqueta) {
@@ -2948,9 +3055,28 @@ function Update-TabelaHub([switch]$Forcar) {
     $pAt = $pref.AtencaoDias / [math]::Max(1, $pref.ValidadeDias)
     $pUr = $pref.UrgenteDias / [math]::Max(1, $pref.ValidadeDias)
     $busca = if ($h.CaixaBusca) { $h.CaixaBusca.Text.Trim() } else { '' }
+    # 3.17.0: filtros inteligentes por prefixo (status:erro|atencao|ok|parado, etiqueta:nome) antes do texto livre.
+    $buscaStatus = $null; $buscaEtiqueta = $null; $buscaTexto = $busca
+    if ($busca -match '(?i)^status:(\S+)\s*(.*)$') { $buscaStatus = $matches[1].ToLowerInvariant(); $buscaTexto = $matches[2].Trim() }
+    elseif ($busca -match '(?i)^etiqueta:(\S+)\s*(.*)$') { $buscaEtiqueta = $matches[1]; $buscaTexto = $matches[2].Trim() }
     $filtro = [string]$h.FiltroEtiqueta
     $todas = @(Get-Contas)
     $h.DicasVenc = @{}
+
+    # 3.17.0: status em tempo real para a faixa fixa do rodapé — um ponto por conta, na cor da situação atual.
+    $coresStatus = @(); $nOk = 0; $nAtencao = 0; $nErro = 0
+    foreach ($c in $todas) {
+        $sitC = Get-SituacaoTexto $c (Test-MonitorAtivo $c.Id)
+        $coresStatus += $sitC[1]
+        if ($sitC[1] -eq $Cor.Erro) { $nErro++ } elseif ($sitC[1] -eq $Cor.Alerta) { $nAtencao++ } elseif ($sitC[1] -eq $Cor.Ok) { $nOk++ }
+    }
+    $h.StatusContas = $coresStatus
+    # Nota: sem relógio nem contador correndo aqui de propósito — parada quando ocioso, muda só quando algo muda de verdade.
+    $h.StatusResumo = if (-not $todas.Count) { 'Nenhuma conta cadastrada' }
+                      elseif ($nErro -gt 0) { "$nErro com problema · $nOk em dia" }
+                      elseif ($nAtencao -gt 0) { "$nAtencao em atenção · $nOk em dia" }
+                      else { "Tudo em dia ($nOk)" }
+    if ($h.BarraStatus) { $h.BarraStatus.Invalidate() }
 
     $linhas = foreach ($c in $todas) {
         if ($filtro -eq '(sem)' -and $c.Etiqueta) { continue }
@@ -2983,9 +3109,23 @@ function Update-TabelaHub([switch]$Forcar) {
             $prog.Pct = -1; $prog.Texto = 'sem leitura'; $prog.Cor = $Cor.Suave
         }
         $sit = Get-SituacaoTexto $c $ativo
-        if ($busca) {
+        if ($buscaStatus) {
+            $okStatus = switch ($buscaStatus) {
+                'erro' { $sit[1] -eq $Cor.Erro }
+                'atencao' { $sit[1] -eq $Cor.Alerta }
+                'ok' { $sit[1] -eq $Cor.Ok }
+                'parado' { -not $ativo }
+                default { $true }
+            }
+            if (-not $okStatus) { continue }
+        }
+        if ($buscaEtiqueta) {
+            if ($buscaEtiqueta -eq '(sem)') { if ($c.Etiqueta) { continue } }
+            elseif ($c.Etiqueta -ne $buscaEtiqueta) { continue }
+        }
+        if ($buscaTexto) {
             $alvoBusca = '{0} {1} {2} {3}' -f $c.Usuario, $c.Dominio, $c.Etiqueta, $sit[0]
-            if ($alvoBusca.IndexOf($busca, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            if ($alvoBusca.IndexOf($buscaTexto, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
         }
         $acao = [SenhaAD.Acoes]::new()
         $acao.Ativo = $ativo
@@ -3191,6 +3331,9 @@ function Set-ModoMini([bool]$Ligar) {
     <# Miniatura: janela compacta, sempre visível, só com usuário, validade e senha. #>
     $h = $script:Hub; $f = $h.Form; $g = $h.Grade
     if ([bool]$h.Mini -eq $Ligar) { return }
+    # 3.16.1: a miniatura também é um "minimizar" na prática (fica só olhando a bandeja) — bloqueia o cofre
+    # na hora, do mesmo jeito que o minimizar de verdade e o Win+L. Não bloqueia ao voltar para o painel normal.
+    if ($Ligar) { try { Lock-Cofre 'programa em miniatura' } catch { } }
     $h.Montando = $true
     $f.SuspendLayout()
     try {
@@ -3932,24 +4075,23 @@ function Update-LayoutHub {
             $y = $h.Salvar.Bottom + (D 18)
         }
 
-        # Barra de ferramentas da lista: [+ Nova conta] [busca .........] [Etiquetas ▾]   mensagem de status
+        # Barra de ferramentas da lista: [+ Nova conta] [busca .........]   mensagem de status
         # (ação principal à esquerda, como "Novo" no Outlook/GitHub; a busca ocupa o espaço que sobra, até um limite)
+        # 3.17.0: o botão "Etiquetas ▾" saiu daqui — o filtro por etiqueta mora agora em ⋯ "Mais" (a coluna
+        # Etiqueta já filtra com um clique). $h.Filtro continua existindo, só que fora da tela, só como âncora.
         $h.Sec2.Visible = $false
         $altBarra = D 34
         if ($Larg -lt (D 560)) { $h.NovaConta.Text = '+'; $h.NovaConta.Width = D 40 } else { $h.NovaConta.Text = '+  Nova conta'; $h.NovaConta.Width = D 136 }
         $h.NovaConta.Height = $altBarra
         $h.NovaConta.Location = & $ponto $P $y
-        $h.Filtro.Width = if ($Larg -lt (D 640)) { D 112 } else { D 140 }
-        $h.Filtro.Height = $altBarra
-        $livre = $Larg - $h.NovaConta.Width - $h.Filtro.Width - (D 20)
+        $livre = $Larg - $h.NovaConta.Width - (D 20)
         $largBusca = [int][math]::Max((D 120), [math]::Min((D 380), $livre - $(if ($Larg -ge (D 900)) { D 220 } else { 0 })))
         $h.Busca.Location = & $ponto ($h.NovaConta.Right + (D 10)) $y
         $h.Busca.Size = New-Object System.Drawing.Size($largBusca, $altBarra)
         $h.CaixaBusca.Width = $largBusca - (D 40)
         $h.CaixaBusca.Top = [int](($altBarra - $h.CaixaBusca.PreferredHeight) / 2); $h.DicaBusca.Top = $h.CaixaBusca.Top
         $h.DicaBusca.Text = if ($largBusca -ge (D 300)) { 'Buscar conta, domínio ou etiqueta  (Ctrl+F)' } else { 'Buscar  (Ctrl+F)' }
-        $h.Filtro.Location = & $ponto ($h.Busca.Right + (D 10)) $y
-        $xm = $h.Filtro.Right + (D 14)
+        $xm = $h.Busca.Right + (D 14)
         $h.Mensagem.Visible = (($P + $Larg - $xm) -ge (D 80))
         $h.Mensagem.Location = & $ponto $xm ($y + [int](($altBarra - $h.Mensagem.Height) / 2))
         $h.Mensagem.Width = [math]::Max((D 40), $P + $Larg - $xm)
@@ -3959,6 +4101,10 @@ function Update-LayoutHub {
         Set-TextoRotulo $h.Versao $h.VersaoTexto $Larg
         $yb = $AltCli - $P - $h.Versao.Height
         $h.Versao.Location = & $ponto $P $yb
+        # 3.17.0: faixa de status em tempo real — sempre visível, logo acima da linha de versão, mesmo redimensionando.
+        $yb -= (D 4) + $h.BarraStatus.Height
+        $h.BarraStatus.Location = & $ponto $P $yb
+        $h.BarraStatus.Width = $Larg
         $h.FaixaAtu.Visible = [bool]$h.FaixaVisivel
         if ($h.FaixaVisivel) {
             $hf = D 44
@@ -4123,7 +4269,7 @@ $script:Cofre = @{ Chave = $null; AbertoAte = [datetime]::MinValue; Falhas = 0; 
 
 function Get-ConfigCofre {
     $k = Join-Path $ChaveReg 'Cofre'
-    $c = @{ Modo = 'Windows'; BloqueioMin = 5; LembrarHoras = 8; Sal = $null; Verificador = $null; Iteracoes = $IteracoesCofre }
+    $c = @{ Modo = 'Windows'; BloqueioMin = 5; LembrarHoras = 8; Sal = $null; Verificador = $null; Iteracoes = $IteracoesCofre; RecSal = $null; RecCifra = $null }
     if (Test-Path $k) {
         $p = Get-ItemProperty $k
         if ($p.Modo -in 'Windows', 'Hello', 'Mestra') { $c.Modo = [string]$p.Modo }
@@ -4132,6 +4278,8 @@ function Get-ConfigCofre {
         if ($p.Sal) { $c.Sal = [string]$p.Sal }
         if ($p.Verificador) { $c.Verificador = [string]$p.Verificador }
         if ($p.Iteracoes) { $c.Iteracoes = [int]$p.Iteracoes }
+        if ($p.RecSal) { $c.RecSal = [string]$p.RecSal }
+        if ($p.RecCifra) { $c.RecCifra = [string]$p.RecCifra }
     }
     return $c
 }
@@ -4395,17 +4543,95 @@ function Get-SenhasEmClaro {
     return $r
 }
 
+function New-CodigoRecuperacao {
+    <# 3.17.0: código legível (sem 0/O/1/I/L) para o kit de recuperação da senha mestra. #>
+    $alfabeto = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+    $bytes = [SenhaAD.Cripto]::Aleatorio(20)
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($b in $bytes) { [void]$sb.Append($alfabeto[$b % $alfabeto.Length]) }
+    $s = $sb.ToString()
+    return ($s -split '(.{5})' | Where-Object { $_ }) -join '-'
+}
+
 function New-ChaveMestra([string]$Senha) {
     $sal = [SenhaAD.Cripto]::Aleatorio(16)
     $k = [SenhaAD.Cripto]::Derivar($Senha, $sal, $IteracoesCofre)
     $verif = [SenhaAD.Cripto]::Selar($k, [System.Text.Encoding]::UTF8.GetBytes('SenhaAD-cofre-ok'))
-    return @{ Chave = $k; Sal = [Convert]::ToBase64String($sal); Verificador = $verif }
+    # 3.17.0: kit de recuperação — a mesma chave também fica selada sob um código aleatório, para dar acesso
+    # numa troca de máquina ou senha mestra esquecida, sem precisar enviar nada por e-mail.
+    $codigo = New-CodigoRecuperacao
+    $recSal = [SenhaAD.Cripto]::Aleatorio(16)
+    $recK = [SenhaAD.Cripto]::Derivar($codigo, $recSal, $IteracoesCofre)
+    $recCifra = [SenhaAD.Cripto]::Selar($recK, $k)
+    [Array]::Clear($recK, 0, $recK.Length)
+    return @{ Chave = $k; Sal = [Convert]::ToBase64String($sal); Verificador = $verif; Codigo = $codigo; RecSal = [Convert]::ToBase64String($recSal); RecCifra = $recCifra }
 }
 
-function Set-ModoCofre([string]$Novo, [switch]$TrocarMestra) {
+function Show-KitRecuperacao([string]$Codigo) {
+    $W = D 440; $P = D 24; $Larg = $W - 2 * $P
+    $f = New-Object SenhaAD.DarkForm
+    $f.Radius = D 14; $f.Width = $W; $f.TopMost = $true; $f.ShowInTaskbar = $true; $f.Text = 'Código de recuperação'
+    $f.Controls.Add((New-Icone 1 $P ($P - (D 2))))
+    $tit = New-Rotulo 'Guarde seu código de recuperação' ($P + (D 38)) ($P + (D 1)) ($Larg - (D 38)) 11.25 'Bold' $Cor.Titulo
+    $f.Controls.Add($tit)
+    $sub = New-Rotulo 'Se esquecer a senha mestra ou trocar de computador, esse código é a única forma de voltar a acessar as senhas guardadas. Ele só aparece agora; o programa não guarda uma cópia dele. Anote, imprima ou guarde num lugar seguro.' $P ($tit.Bottom + (D 12)) $Larg 9.5 'Regular' $Cor.Texto
+    $f.Controls.Add($sub)
+    $y = $sub.Bottom + (D 16)
+    $caixa = New-Object SenhaAD.RoundPanel
+    $caixa.Radius = D 10; $caixa.Fill = $Cor.Campo; $caixa.BackColor = $Cor.Campo
+    $caixa.Location = New-Object System.Drawing.Point($P, $y); $caixa.Size = New-Object System.Drawing.Size($Larg, (D 54))
+    $lblCod = New-Rotulo $Codigo (D 14) (D 16) ($Larg - (D 28)) 13 'Bold' $Cor.Titulo
+    $lblCod.TextAlign = 'MiddleCenter'
+    $caixa.Controls.Add($lblCod)
+    $f.Controls.Add($caixa)
+    $y = $caixa.Bottom + (D 12)
+    $bCopiar = New-Botao 'Copiar código' $P $y $Larg
+    $f.Controls.Add($bCopiar); $y = $bCopiar.Bottom + (D 14)
+    $bOk = New-Botao 'Já guardei, continuar' $P $y $Larg -Primario
+    $f.Controls.Add($bOk); $y = $bOk.Bottom + $P
+    $f.Height = $y
+    Set-Centro $f
+    $bCopiar.add_Click({ [System.Windows.Forms.Clipboard]::SetText($Codigo); $this.Text = 'Copiado ' + [char]0x2713 })
+    $bOk.add_Click({ $this.FindForm().Close() })
+    $f.add_Shown({ $this.Activate() })
+    [void]$f.ShowDialog()
+    $f.Dispose()
+}
+
+function Show-RecuperarSenhaMestra {
+    <# 3.17.0: recupera o acesso com o código do kit de recuperação, sem precisar da senha mestra esquecida. #>
+    $cfg = Get-ConfigCofre
+    if ($cfg.Modo -ne 'Mestra' -or -not $cfg.RecCifra) {
+        [void](Show-Confirmacao 'Recuperação' 'Não há um código de recuperação configurado para esta instalação do cofre.' 3 'OK' -SemCancelar)
+        return
+    }
+    $codigo = Show-EntradaTexto 'Recuperar acesso' 'Digite o código de recuperação mostrado quando a senha mestra foi criada (formato XXXXX-XXXXX-XXXXX-XXXXX):' '' 'Continuar'
+    if (-not $codigo) { return }
+    $codigo = $codigo.Trim().ToUpper()
+    [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+    $kOriginal = $null
+    try {
+        $recK = [SenhaAD.Cripto]::Derivar($codigo, [Convert]::FromBase64String($cfg.RecSal), $cfg.Iteracoes)
+        $kOriginal = [SenhaAD.Cripto]::Abrir($recK, $cfg.RecCifra)
+        [Array]::Clear($recK, 0, $recK.Length)
+    } catch { $kOriginal = $null }
+    if (-not $kOriginal -or -not (Test-ChaveCofre $kOriginal)) {
+        if ($kOriginal) { [Array]::Clear($kOriginal, 0, $kOriginal.Length) }
+        [void](Show-Confirmacao 'Recuperação' 'Código de recuperação incorreto.' 3 'OK' -SemCancelar)
+        return
+    }
+    if ($script:Cofre.Chave) { [Array]::Clear($script:Cofre.Chave, 0, $script:Cofre.Chave.Length) }
+    $script:Cofre.Chave = $kOriginal
+    $script:Cofre.AbertoAte = (Get-Date).AddMinutes($cfg.BloqueioMin)
+    Write-Log 'Cofre desbloqueado pelo código de recuperação; nova senha mestra será definida' 'AVISO'
+    [void](Show-Confirmacao 'Código aceito' 'Agora defina a nova senha mestra.' 0 'OK' -SemCancelar)
+    if (-not (Set-ModoCofre 'Mestra' -TrocarMestra -JaAutenticado)) { Lock-Cofre 'recuperação cancelada' }
+}
+
+function Set-ModoCofre([string]$Novo, [switch]$TrocarMestra, [switch]$JaAutenticado) {
     $atual = Get-ModoCofre
     if ($atual -eq $Novo -and -not $TrocarMestra) { return $true }
-    if (-not (Unlock-Cofre 'alterar a proteção do cofre')) { return $false }
+    if (-not $JaAutenticado -and -not (Unlock-Cofre 'alterar a proteção do cofre')) { return $false }
     try { $senhas = Get-SenhasEmClaro } catch {
         Write-Log ("Falha ao ler senhas para mudar a proteção: " + (Format-ErroLog $_)) 'ERRO'
         [void](Show-Confirmacao 'Proteção do cofre' "Não foi possível ler as senhas guardadas: $($_.Exception.Message)" 3 'OK' -SemCancelar)
@@ -4414,22 +4640,22 @@ function Set-ModoCofre([string]$Novo, [switch]$TrocarMestra) {
     switch ($Novo) {
         'Mestra' {
             $m = Show-SenhaDialogo -Titulo $(if ($TrocarMestra) { 'Nova senha mestra' } else { 'Criar senha mestra' }) -Confirmar -Minimo 10 -Ok 'Salvar' -Nivel 2 `
-                 -Texto 'Mínimo de 10 caracteres. Ela não fica guardada em lugar nenhum: se for esquecida, as senhas do cofre não podem ser recuperadas (mantenha um backup exportado).'
+                 -Texto 'Mínimo de 10 caracteres. Ela não fica guardada em lugar nenhum. Ao salvar, você recebe um código de recuperação único: guarde-o, pois é a única forma de recuperar o acesso se esquecer esta senha.'
             if (-not $m) { return $false }
             [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
             $nk = New-ChaveMestra $m; $m = $null
-            Save-ConfigCofre @{ Modo = 'Mestra'; Sal = $nk.Sal; Verificador = $nk.Verificador; Iteracoes = $IteracoesCofre }
+            Save-ConfigCofre @{ Modo = 'Mestra'; Sal = $nk.Sal; Verificador = $nk.Verificador; Iteracoes = $IteracoesCofre; RecSal = $nk.RecSal; RecCifra = $nk.RecCifra }
             if ($script:Cofre.Chave) { [Array]::Clear($script:Cofre.Chave, 0, $script:Cofre.Chave.Length) }
             $script:Cofre.Chave = $nk.Chave
         }
         'Hello' {
             $r = Invoke-WindowsHello 'Senha AD: confirme para usar o Windows Hello no cofre.'
             if (-not $r.Ok) { [void](Show-Confirmacao 'Windows Hello' "Não foi possível ativar: $($r.Motivo)" 3 'OK' -SemCancelar); return $false }
-            Save-ConfigCofre @{ Modo = 'Hello'; Sal = $null; Verificador = $null }
+            Save-ConfigCofre @{ Modo = 'Hello'; Sal = $null; Verificador = $null; RecSal = $null; RecCifra = $null }
             if ($script:Cofre.Chave) { [Array]::Clear($script:Cofre.Chave, 0, $script:Cofre.Chave.Length); $script:Cofre.Chave = $null }
         }
         default {
-            Save-ConfigCofre @{ Modo = 'Windows'; Sal = $null; Verificador = $null }
+            Save-ConfigCofre @{ Modo = 'Windows'; Sal = $null; Verificador = $null; RecSal = $null; RecCifra = $null }
             if ($script:Cofre.Chave) { [Array]::Clear($script:Cofre.Chave, 0, $script:Cofre.Chave.Length); $script:Cofre.Chave = $null }
         }
     }
@@ -4437,6 +4663,7 @@ function Set-ModoCofre([string]$Novo, [switch]$TrocarMestra) {
     $senhas.Clear()
     $script:Cofre.AbertoAte = (Get-Date).AddMinutes((Get-ConfigCofre).BloqueioMin)
     Write-Log "Proteção do cofre alterada: $atual -> $Novo$(if ($TrocarMestra) { ' (senha mestra trocada)' })"
+    if ($Novo -eq 'Mestra' -and $nk.Codigo) { Show-KitRecuperacao $nk.Codigo }
     return $true
 }
 
@@ -4507,7 +4734,7 @@ function Show-ProtecaoCofre {
     $opcoes = @(
         @{ Modo = 'Windows'; T = 'Somente o Windows';  D = 'Sem pedir nada. Protege contra outros usuários e outros computadores.' }
         @{ Modo = 'Hello';   T = 'Windows Hello';      D = 'Pede PIN, digital ou rosto antes de revelar ou copiar. Prático; é uma barreira de presença sobre a proteção do Windows.' }
-        @{ Modo = 'Mestra';  T = 'Senha mestra';       D = 'Cifra cada senha também com uma chave derivada da senha mestra. Mais forte: nem um programa rodando com o seu usuário consegue ler. Se esquecê-la, as senhas não podem ser recuperadas.' }
+        @{ Modo = 'Mestra';  T = 'Senha mestra';       D = 'Cifra cada senha também com uma chave derivada da senha mestra. Mais forte: nem um programa rodando com o seu usuário consegue ler. Gera um código de recuperação para o caso de esquecer a senha ou trocar de máquina.' }
     )
     $toggles = @()
     foreach ($o in $opcoes) {
@@ -4536,9 +4763,14 @@ function Show-ProtecaoCofre {
     $y = $obs.Bottom + (D 14)
     $bTrocar = $null
     if ($cfg.Modo -eq 'Mestra') {
-        $bTrocar = New-Botao 'Trocar a senha mestra' $P $y $Larg
+        $meiaT = [int](($Larg - (D 8)) / 2)
+        $bTrocar = New-Botao 'Trocar a senha mestra' $P $y $meiaT
         $bTrocar.add_Click({ if (Set-ModoCofre 'Mestra' -TrocarMestra) { [void](Show-Confirmacao 'Senha mestra' 'Senha mestra trocada.' 0 'OK' -SemCancelar) } })
-        $f.Controls.Add($bTrocar); $y = $bTrocar.Bottom + (D 10)
+        $f.Controls.Add($bTrocar)
+        $bEsqueci = New-Botao 'Esqueci a senha mestra' ($P + $meiaT + (D 8)) $y $meiaT
+        $bEsqueci.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; Show-RecuperarSenhaMestra; $fm.Close() })
+        $f.Controls.Add($bEsqueci)
+        $y = $bTrocar.Bottom + (D 10)
     }
     $meia = [int](($Larg - (D 8)) / 2)
     $bNao = New-Botao 'Cancelar' $P $y $meia
@@ -6232,19 +6464,59 @@ function Show-MenuTitulo($Menu, $Botao) {
 }
 
 function Show-MenuConfiguracoes {
-    <# Engrenagem: tudo que se configura (antes espalhado entre engrenagem e ⋯). #>
-    $m = New-Object System.Windows.Forms.ContextMenuStrip
-    $ic = { param($n) [SenhaAD.Kit]::IconeCampo($n, (D 16), $Cor.Texto) }
-    $t = $m.Items.Add('Configurações'); $t.Enabled = $false
-    [void]$m.Items.Add('Avisos e notificações…', (& $ic 'sino'), { Invoke-AcaoHub 'Config' })
-    [void]$m.Items.Add('Atualizações automáticas…', (& $ic 'atualizar'), { Show-ConfigAtualizacao; Update-BotaoAtualizar })
-    [void]$m.Items.Add('Proteção do cofre (chave mestra)…', (& $ic 'senha'), { [void](Show-ProtecaoCofre); Update-TabelaHub -Forcar })
-    [void]$m.Items.Add('Colunas da tabela…', (& $ic 'terminal'), { Show-MenuColunas })
-    [void]$m.Items.Add('-')
-    if ($script:RsatInst -and -not $script:RsatInst.Fim) { $i = $m.Items.Add('RSAT: instalando em segundo plano…'); $i.Enabled = $false }
-    elseif (Test-RsatInstalado) { $i = $m.Items.Add("RSAT instalado  ·  acesso ao AD: $(if ($script:ModoAD -eq 'RSAT') { 'RSAT' } else { 'nativo (reabra o painel)' })"); $i.Enabled = $false }
-    else { [void]$m.Items.Add('Instalar o RSAT (Active Directory)…', (& $ic 'ferramenta'), { Show-InstalarRsat }) }
-    Show-MenuTitulo $m $script:Hub.Engrenagem
+    <#
+      3.17.0: janela própria de Configurações, com barra lateral (estilo Configurações do Teams) no lugar do
+      menu em lista que caía do ícone da engrenagem. Cada item abre a tela já existente e testada — esta janela
+      só organiza a navegação; ao fechar aquela tela, você volta para esta, que continua aberta.
+    #>
+    $W = D 460; $P = D 20; $LargSide = D 220
+    $itens = @(
+        @{ Nome = 'sino';       Texto = 'Notificações';            Acao = { Invoke-AcaoHub 'Config' } }
+        @{ Nome = 'atualizar';  Texto = 'Atualizações automáticas'; Acao = { Show-ConfigAtualizacao; Update-BotaoAtualizar } }
+        @{ Nome = 'senha';      Texto = 'Proteção do cofre';        Acao = { [void](Show-ProtecaoCofre); Update-TabelaHub -Forcar } }
+        @{ Nome = 'terminal';   Texto = 'Colunas da tabela';        Acao = { Show-MenuColunas } }
+        @{ Nome = 'ferramenta'; Texto = $(if ($script:RsatInst -and -not $script:RsatInst.Fim) { 'RSAT (instalando…)' } elseif (Test-RsatInstalado) { 'RSAT (já instalado)' } else { 'Instalar o RSAT' })
+          Acao = { if (-not (Test-RsatInstalado)) { Show-InstalarRsat } } }
+    )
+    $f = New-Object SenhaAD.DarkForm
+    $f.Radius = D 14; $f.Width = $W
+    $f.TopMost = $true; $f.ShowInTaskbar = $true; $f.Text = 'Configurações'
+    $f.Controls.Add((New-Icone 1 $P ($P - (D 2))))
+    $tit = New-Rotulo 'Configurações' ($P + (D 38)) ($P + (D 1)) ($W - 2 * $P - (D 38)) 11.25 'Bold' $Cor.Titulo
+    $f.Controls.Add($tit); $f.Controls.Add((New-Fechar $W $P))
+
+    $painelLista = New-Object SenhaAD.RoundPanel
+    $painelLista.Radius = D 10; $painelLista.Fill = $Cor.Cartao; $painelLista.BackColor = $Cor.Cartao
+    $painelLista.Location = New-Object System.Drawing.Point($P, ($tit.Bottom + (D 12)))
+    $painelLista.Width = $W - 2 * $P
+    $f.Controls.Add($painelLista)
+
+    $y = D 6
+    foreach ($it in $itens) {
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.Text = '   ' + $it.Texto
+        try { $lbl.Image = [SenhaAD.Kit]::IconeCampo($it.Nome, (D 18), $Cor.Texto) } catch { }
+        $lbl.ImageAlign = 'MiddleLeft'; $lbl.TextAlign = 'MiddleLeft'
+        $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 9.75)
+        $lbl.ForeColor = $Cor.Titulo; $lbl.BackColor = $Cor.Cartao
+        $lbl.Size = New-Object System.Drawing.Size(($painelLista.Width - (D 12)), (D 38))
+        $lbl.Location = New-Object System.Drawing.Point((D 6), $y)
+        $lbl.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $lbl.Padding = New-Object System.Windows.Forms.Padding((D 10), 0, 0, 0)
+        $lbl.Tag = $it
+        $lbl.add_MouseEnter({ $this.BackColor = $Cor.CampoH })
+        $lbl.add_MouseLeave({ $this.BackColor = $Cor.Cartao })
+        $lbl.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; & $this.Tag.Acao; $fm.TopMost = $true; $fm.Activate() })
+        $painelLista.Controls.Add($lbl)
+        $y = $lbl.Bottom + (D 2)
+    }
+    $painelLista.Height = $y + (D 8)
+    $f.Height = $painelLista.Bottom + $P
+    Set-Centro $f
+    $f.add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $this.Close() } })
+    $f.add_Shown({ $this.Activate() })
+    [void]$f.ShowDialog()
+    $f.Dispose()
 }
 
 function Show-MenuFerramentas {
@@ -6263,6 +6535,11 @@ function Show-MenuFerramentas {
     }
     [void]$m.Items.Add('Exportar backup criptografado…', $null, { Export-BackupCofre })
     [void]$m.Items.Add('Importar backup…', $null, { Import-BackupCofre })
+    [void]$m.Items.Add('-')
+    # 3.17.0: o botão "Etiquetas" saiu da barra de busca (a coluna Etiqueta já filtra com um clique); o filtro
+    # geral por etiqueta (ou "ver todas") continua aqui.
+    $txtFiltro = if ($script:Hub.FiltroEtiqueta) { "Filtrar por etiqueta (atual: $($script:Hub.FiltroEtiqueta))…" } else { 'Filtrar por etiqueta…' }
+    [void]$m.Items.Add($txtFiltro, (& $ic 'etiqueta'), { Show-MenuFiltroEtiqueta })
     [void]$m.Items.Add('-')
     [void]$m.Items.Add('Atualizar a partir de um arquivo .zip…', (& $ic 'atualizar'), { Invoke-AtualizacaoHub })
     [void]$m.Items.Add("Novidades (notas da versão $VersaoApp)…", $null, { Show-Novidades })
@@ -6488,6 +6765,7 @@ function Get-HashTexto([string]$t) {
 
 function Set-RevelacaoSenha([string]$Id, [bool]$Revelar) {
     $h = $script:Hub
+    Invoke-SomInterface
     if ($Revelar) {
         if (-not (Unlock-Cofre 'revelar a senha')) { return }
         $h.Reveladas[$Id] = (Get-Date).AddSeconds(15)
@@ -6785,6 +7063,9 @@ function Show-Hub {
     $lupa.Font = $(if ($script:FonteGlifos) { New-Object System.Drawing.Font('Segoe MDL2 Assets', 9) } else { New-Object System.Drawing.Font('Segoe UI Symbol', 9) })
     $lupa.ForeColor = $Cor.Suave; $lupa.BackColor = $Cor.Campo; $lupa.TextAlign = 'MiddleCenter'
     $lupa.Location = New-Object System.Drawing.Point((D 6), 0); $lupa.Size = New-Object System.Drawing.Size((D 22), (D 32))
+    $lupa.Cursor = [System.Windows.Forms.Cursors]::Hand
+    # 3.17.0: a lupa agora abre o histórico de buscas e filtros rápidos (status:/etiqueta:).
+    $lupa.add_Click({ Show-MenuBusca })
     $dicaBusca = New-Object System.Windows.Forms.Label
     $dicaBusca.Text = 'Buscar  (Ctrl+F)'; $dicaBusca.ForeColor = [System.Drawing.Color]::FromArgb(120, 120, 120); $dicaBusca.BackColor = $Cor.Campo
     $dicaBusca.Font = $tbBusca.Font; $dicaBusca.AutoSize = $true
@@ -6793,10 +7074,11 @@ function Show-Hub {
     $pnBusca.Controls.AddRange(@($lupa, $tbBusca, $dicaBusca)); $dicaBusca.BringToFront()
     $tbBusca.add_TextChanged({ $script:Hub.DicaBusca.Visible = -not $this.Text; Update-TabelaHub -Forcar })
     $tbBusca.add_Enter({ $this.Parent.Borda = $Cor.Foco; $this.Parent.Invalidate(); $script:Hub.DicaBusca.Visible = $false })
-    $tbBusca.add_Leave({ $this.Parent.Borda = [System.Drawing.Color]::Empty; $this.Parent.Invalidate(); $script:Hub.DicaBusca.Visible = -not $this.Text })
-    $bFiltro = New-Botao ('Etiquetas ' + [char]0x25BE) 0 0 (D 150)
-    $bFiltro.Height = D 32
-    $bFiltro.add_Click({ Show-MenuFiltroEtiqueta })
+    $tbBusca.add_Leave({ $this.Parent.Borda = [System.Drawing.Color]::Empty; $this.Parent.Invalidate(); $script:Hub.DicaBusca.Visible = -not $this.Text; Add-HistoricoBusca $this.Text })
+    $tbBusca.add_KeyDown({ if ($_.KeyCode -eq 'Enter') { Add-HistoricoBusca $this.Text; $_.Handled = $true; $_.SuppressKeyPress = $true } })
+    # 3.17.0: não é mais um botão na barra — fica fora da tela, só como estado/âncora para Show-MenuFiltroEtiqueta.
+    $bFiltro = New-Botao ('Etiquetas ' + [char]0x25BE) (D -500) (D -500) (D 150)
+    $bFiltro.Height = D 32; $bFiltro.TabStop = $false
     $f.Controls.AddRange(@($pnBusca, $bFiltro))
     $h.Busca = $pnBusca; $h.CaixaBusca = $tbBusca; $h.DicaBusca = $dicaBusca; $h.Filtro = $bFiltro; $h.FiltroEtiqueta = ''
     $h.Ordem = Get-OrdemHub
@@ -6887,6 +7169,34 @@ function Show-Hub {
     $verLbl = New-Rotulo $h.VersaoTexto 0 0 (D 400) 8.25 'Regular' ([System.Drawing.Color]::FromArgb(110, 110, 110))
     $f.Controls.AddRange(@($leg, $verLbl))
 
+    # 3.17.0: faixa de status em tempo real, fixa no rodapé (sobrevive a redimensionar); um ponto por conta
+    # cadastrada, na cor da situação atual. Atualiza a cada ciclo da tabela; parada quando não há nada novo.
+    $barraStatus = New-Object System.Windows.Forms.Panel
+    $barraStatus.BackColor = $f.BackColor
+    $barraStatus.Height = D 18
+    $f.Controls.Add($barraStatus)
+    $barraStatus.add_Paint({
+        $g = $_.Graphics; $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $hh = $script:Hub
+        $texto = [string]$hh.StatusResumo
+        $fonte = New-Object System.Drawing.Font('Segoe UI', 7.75)
+        $r = D 3; $diam = 2 * $r; $gap = D 5
+        $larguraDots = if ($hh.StatusContas) { $hh.StatusContas.Count * ($diam + $gap) } else { 0 }
+        $trTexto = New-Object System.Drawing.Rectangle(0, 0, [math]::Max(0, $this.Width - $larguraDots - (D 8)), $this.Height)
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $texto, $fonte, $trTexto, [System.Drawing.Color]::FromArgb(130, 130, 130), [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis)
+        if (-not $hh.StatusContas) { return }
+        $x = $this.Width - $larguraDots
+        $cy = [int]($this.Height / 2)
+        foreach ($cor in $hh.StatusContas) {
+            if ($x -gt $this.Width - $diam) { break }
+            $br = New-Object System.Drawing.SolidBrush($cor)
+            $g.FillEllipse($br, $x, ($cy - $r), $diam, $diam)
+            $br.Dispose()
+            $x += $diam + $gap
+        }
+    })
+    $h.BarraStatus = $barraStatus
+
     # Faixa do rodapé: "nova versão disponível" em tempo real + Atualizar agora
     $faixa = New-Object SenhaAD.RoundPanel
     $faixa.Radius = D 10; $faixa.Fill = [System.Drawing.Color]::FromArgb(28, 44, 70); $faixa.Borda = [System.Drawing.Color]::FromArgb(59, 130, 246)
@@ -6916,7 +7226,7 @@ function Show-Hub {
     $h.Salvar = $bSalvarConta; $h.Limpar = $bLimpar; $h.Mensagem = $msg; $h.Sec2 = $sec2
     $h.Caixa = $caixa; $h.Grade = $g; $h.Vazio = $vazio; $h.Acoes = $botoesAcao; $h.Legenda = $leg; $h.Versao = $verLbl
     # controles que só existem no painel completo (somem na miniatura)
-    $h.SoNormal = @($bNova, $bEngr, $bSino, $bMais, $sepJanela, $pnBusca, $bFiltro, $sub, $sec1, $bSalvarConta, $bLimpar, $msg, $sec2, $leg, $verLbl) + $botoesAcao +
+    $h.SoNormal = @($bNova, $bEngr, $bSino, $bMais, $sepJanela, $pnBusca, $bFiltro, $sub, $sec1, $bSalvarConta, $bLimpar, $msg, $sec2, $leg, $verLbl, $barraStatus) + $botoesAcao +
                   @($h.Campos | ForEach-Object { $_.Rotulo; $_.Painel })
 
     # Toggle "Monitorar": liga = inicia o monitor (pede a senha no runas); desliga = para o monitor.
@@ -7264,6 +7574,7 @@ function Show-Hub {
 
 function Invoke-AcaoHub([string]$AcaoHub, [string]$Id = '') {
     if ($AcaoHub -eq 'Config') { [void](Show-Configuracoes); Update-TabelaHub -Forcar; return }
+    if ($AcaoHub -in 'Iniciar', 'Parar', 'Verificar', 'Trocar', 'Remover', 'Copiar') { Invoke-SomInterface }
     $c = if ($Id) { Get-Conta $Id } else { Get-ContaSelecionada }
     if (-not $c) { return }
     if ($AcaoHub -eq 'Copiar') { Copy-SenhaConta $c.Id; return }

@@ -6,7 +6,9 @@
     1. Grava a nova versão no AD-SenhaMonitor.ps1 ($VersaoApp) e, com -Canal, o canal padrão das instalações.
     2. Lê as notas da versão em $NotasVersao (AD-SenhaMonitor.ps1). Elas são obrigatórias para publicar.
     3. Calcula o SHA-256 de cada arquivo e cria o versao.json (o app recusa arquivos alterados).
-    4. Compacta tudo em SenhaAD-<versão>.zip.
+    4. Compacta tudo em SenhaAD-<versão>.zip: na raiz só aparece o "Instalar.exe" (com o ícone do programa);
+       os demais arquivos ficam dentro da subpasta "Programa" (o instalador e o atualizador automático já
+       sabem procurar o pacote uma pasta abaixo, então nada mais muda no app).
     5. Cria o ultima.json (versão, SHA-256 do .zip e notas de todas as versões).
     6. Com -Publicar <canal>: copia o .zip e, por último, o ultima.json para o canal.
        As máquinas veem a versão nova só depois que o .zip já está lá.
@@ -65,10 +67,63 @@ $manifesto = [ordered]@{ Versao = $Versao; Data = (Get-Date -Format 'yyyy-MM-dd'
 $json = Join-Path $Pasta 'versao.json'
 [IO.File]::WriteAllText($json, ($manifesto | ConvertTo-Json -Depth 4), $utf8)
 
+# 3b) monta a árvore do pacote numa pasta temporária: só o "Instalar.exe" na raiz, o resto dentro de "Programa"
+#     (Save-PacoteBaixado/Test-Pacote, no app, já procuram o versao.json uma pasta abaixo quando não o acham na raiz)
+$stage = Join-Path ([IO.Path]::GetTempPath()) ("SenhaAD-pacote-" + [guid]::NewGuid())
+$stagePrograma = Join-Path $stage 'Programa'
+New-Item -ItemType Directory $stagePrograma -Force | Out-Null
+foreach ($a in $arquivos) { Copy-Item -LiteralPath (Join-Path $Pasta $a) -Destination (Join-Path $stagePrograma $a) -Force }
+Copy-Item -LiteralPath $json -Destination (Join-Path $stagePrograma 'versao.json') -Force
+
+function Find-Csc {
+    foreach ($c in (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'), (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')) {
+        if (Test-Path -LiteralPath $c) { return $c }
+    }
+    return $null
+}
+
+$exeRaiz = Join-Path $stage 'Instalar.exe'
+$csc = Find-Csc
+$icone = Join-Path $Pasta 'SenhaAD.ico'
+if ($csc -and (Test-Path -LiteralPath $icone)) {
+    # pequeno lançador com o ícone do programa: só existe para dar um clique duplo intuitivo na raiz do .zip.
+    $csFonte = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Windows.Forms;
+class Instalador {
+    static void Main() {
+        try {
+            string dir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+            string script = Path.Combine(dir, "Programa", "AD-SenhaMonitor.ps1");
+            string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell\\v1.0\\powershell.exe");
+            var psi = new ProcessStartInfo(ps, "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File \"" + script + "\" -Modo Instalar");
+            psi.UseShellExecute = true;
+            Process.Start(psi);
+        } catch (Exception ex) {
+            MessageBox.Show("Não foi possível iniciar o instalador: " + ex.Message, "Senha AD", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+}
+'@
+    $csArq = Join-Path $stage 'Instalar.cs'
+    [IO.File]::WriteAllText($csArq, $csFonte, $utf8)
+    & $csc /nologo /target:winexe ("/out:" + $exeRaiz) ("/win32icon:" + $icone) '/r:System.Windows.Forms.dll' $csArq 2>&1 | Write-Host
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exeRaiz)) { throw 'Falha ao compilar o Instalar.exe (csc.exe).' }
+    Remove-Item -LiteralPath $csArq -Force -ErrorAction SilentlyContinue
+} else {
+    # sem csc.exe disponível: cai para o .cmd de sempre na raiz (sem ícone próprio, mas ainda funciona).
+    Write-Warning 'csc.exe não encontrado: a raiz do pacote terá Instalar.cmd (sem ícone próprio) no lugar do Instalar.exe.'
+    Copy-Item -LiteralPath (Join-Path $Pasta 'Instalar.cmd') -Destination (Join-Path $stage 'Instalar.cmd') -Force
+    (Get-Content -LiteralPath (Join-Path $stage 'Instalar.cmd') -Raw) -replace '%~dp0AD-SenhaMonitor\.ps1', '%~dp0Programa\AD-SenhaMonitor.ps1' |
+        Set-Content -LiteralPath (Join-Path $stage 'Instalar.cmd') -Encoding ASCII -NoNewline
+}
+
 # 4) zip
 if (-not $Saida) { $Saida = Join-Path $Pasta "SenhaAD-$Versao.zip" }
-$itens = @($arquivos | ForEach-Object { Join-Path $Pasta $_ }) + $json
-Compress-Archive -LiteralPath $itens -DestinationPath $Saida -Force
+Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $Saida -Force
+Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "Pacote gerado: $Saida" -ForegroundColor Green
 
 # 5) ultima.json do canal
