@@ -37,11 +37,20 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.17.0'
+$VersaoApp = '3.18.0'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.18.0' = @(
+        'Melhoria: o desfoque da senha escondida voltou a ser os pontinhos de antes (a versão anterior não agradou).',
+        'Melhoria: a faixa de status do rodapé (com o resumo e um ponto colorido por conta) saiu — era informação demais para pouca utilidade. No lugar, uma barra de progresso grande, do tamanho da janela, mostra o andamento de cada ação em tempo real (com percentual escrito logo abaixo). Como o monitor roda num processo isolado por conta, sem um sinal exato de cada etapa concluída, o percentual é uma estimativa por tempo — como o indicador de várias transferências do Windows — não um acompanhamento exato do processo.',
+        'Novo: as cores das etiquetas agora podem ser escolhidas (clique na cor, no menu da coluna Etiqueta ou em Configurações > Etiquetas).',
+        'Melhoria: o menu de Configurações foi reescrito para ficar parecido com o do Teams — categorias numa barra lateral e o conteúdo ao lado, na mesma janela. "Sons" e "Etiquetas" ganharam conteúdo próprio ali mesmo; as demais categorias (Notificações, Atualizações, Proteção do cofre, Colunas, RSAT) continuam abrindo as telas já existentes, só que a partir dessa barra lateral.',
+        'Novo: categoria "Sons" em Configurações (antes só existia escondida dentro de Notificações).',
+        'Novo: categoria "Ferramentas" em Configurações, com as mesmas ações do menu ⋯ "Mais" (cofre, backup, filtro de etiqueta, pacote manual, novidades, diagnóstico). O menu ⋯ continua existindo do jeito que estava.',
+        'Melhoria: o botão de excluir conta (que só aparecia ao passar o mouse na linha) agora desliza e aparece aos poucos, em vez de pipocar de uma hora para outra; os demais ícones de ação (play, pausa, renovar) também reagem ao mouse com uma transição suave em vez de uma troca instantânea.'
+    )
     '3.17.0' = @(
         'Novo: kit de recuperação da senha mestra. Ao criar (ou trocar) a senha mestra, um código de recuperação é mostrado uma única vez — guarde-o. Esquecendo a senha, "Esqueci a senha mestra" (em Proteção do cofre) usa esse código para recuperar o acesso e definir uma senha nova, sem perder as senhas já guardadas. Importante: isso resolve esquecimento na mesma máquina; para trocar de computador, continue usando Exportar/Importar backup (as senhas também ficam protegidas pelo Windows da máquina atual).',
         'Correção: colocar o programa em modo miniatura não bloqueava o cofre como minimizar de verdade ou Win+L já faziam — agora bloqueia também.',
@@ -415,6 +424,19 @@ namespace SenhaAD
                         }
                         g.DrawLine(p, cx, m, cx, m + w * 0.10f);
                         g.DrawArc(p, cx - w * 0.12f, m + w * 0.76f, w * 0.24f, w * 0.20f, 0, 180);
+                        break;
+                    }
+                    case "som":
+                    {
+                        // alto-falante com duas ondas de som (sons minimalistas da interface)
+                        float cy = m + w / 2;
+                        PointF[] cone = {
+                            new PointF(m + w * 0.06f, m + w * 0.36f), new PointF(m + w * 0.30f, m + w * 0.36f),
+                            new PointF(m + w * 0.52f, m + w * 0.14f), new PointF(m + w * 0.52f, m + w * 0.86f),
+                            new PointF(m + w * 0.30f, m + w * 0.64f), new PointF(m + w * 0.06f, m + w * 0.64f) };
+                        g.DrawPolygon(p, cone);
+                        g.DrawArc(p, m + w * 0.60f, cy - w * 0.16f, w * 0.20f, w * 0.32f, -55, 110);
+                        g.DrawArc(p, m + w * 0.60f, cy - w * 0.30f, w * 0.38f, w * 0.60f, -55, 110);
                         break;
                     }
                     case "monitor":
@@ -1075,6 +1097,73 @@ namespace SenhaAD
         public static int Slot = 30;
         public static int HoverLinha = -1, HoverZona = 0;
 
+        // 3.18.0: animação suave da grade (desliza/aparece aos poucos) em vez de troca instantânea — reveal do
+        // X por linha (0 escondido .. 1 visível) e "pop" de cada ícone ao passar o mouse (0 normal .. 1 em foco).
+        // O timer de animação do PowerShell chama Avancar a cada quadro, só enquanto algo estiver em movimento;
+        // parado, a grade fica exatamente como está, sem redesenhar à toa.
+        static System.Collections.Generic.Dictionary<int, float> _revelar = new System.Collections.Generic.Dictionary<int, float>();
+        static System.Collections.Generic.Dictionary<long, float> _popIcone = new System.Collections.Generic.Dictionary<long, float>();
+
+        static long ChaveIcone(int linha, int zona) { return (long)linha * 10 + zona; }
+
+        public static float Revelar(int linha)
+        {
+            float v;
+            return _revelar.TryGetValue(linha, out v) ? v : 0f;
+        }
+
+        public static float Pop(int linha, int zona)
+        {
+            float v;
+            return _popIcone.TryGetValue(ChaveIcone(linha, zona), out v) ? v : 0f;
+        }
+
+        static float Aproximar(float v, float alvo, float passo)
+        {
+            if (v < alvo) { v += passo; if (v > alvo) v = alvo; }
+            else if (v > alvo) { v -= passo; if (v < alvo) v = alvo; }
+            return v;
+        }
+
+        // avança um passo as animações em direção ao hover atual; devolve true se algo ainda está em movimento
+        public static bool Avancar(float passo)
+        {
+            bool emMovimento = false;
+            var linhas = new System.Collections.Generic.List<int>(_revelar.Keys);
+            if (HoverLinha >= 0 && !_revelar.ContainsKey(HoverLinha)) linhas.Add(HoverLinha);
+            foreach (int l in linhas)
+            {
+                float alvo = (l == HoverLinha) ? 1f : 0f;
+                float v;
+                if (!_revelar.TryGetValue(l, out v)) v = 0f;
+                v = Aproximar(v, alvo, passo);
+                if (v <= 0f && alvo == 0f) _revelar.Remove(l);
+                else { _revelar[l] = v; emMovimento = true; }
+            }
+            long chaveAtual = (HoverLinha >= 0 && HoverZona > 0) ? ChaveIcone(HoverLinha, HoverZona) : -1;
+            var icones = new System.Collections.Generic.List<long>(_popIcone.Keys);
+            if (chaveAtual >= 0 && !_popIcone.ContainsKey(chaveAtual)) icones.Add(chaveAtual);
+            foreach (long k in icones)
+            {
+                float alvo = (k == chaveAtual) ? 1f : 0f;
+                float v;
+                if (!_popIcone.TryGetValue(k, out v)) v = 0f;
+                v = Aproximar(v, alvo, passo);
+                if (v <= 0f && alvo == 0f) _popIcone.Remove(k);
+                else { _popIcone[k] = v; emMovimento = true; }
+            }
+            return emMovimento;
+        }
+
+        static Color Misturar(Color a, Color b, float t)
+        {
+            if (t <= 0f) return a;
+            if (t >= 1f) return b;
+            int r = (int)(a.R + (b.R - a.R) * t), gg = (int)(a.G + (b.G - a.G) * t);
+            int bb = (int)(a.B + (b.B - a.B) * t), al = (int)(a.A + (b.A - a.A) * t);
+            return Color.FromArgb(al, r, gg, bb);
+        }
+
         public static int Largura() { return 4 * Slot + 12; }
 
         public static int Zona(int x, int largura)
@@ -1178,25 +1267,35 @@ namespace SenhaAD
             int ini = cellBounds.X + (cellBounds.Width - 4 * Slot) / 2;
             int lado = Math.Min(Slot - 4, cellBounds.Height - 8);
             float icone = lado * 0.62f;
-            bool hoverLinha = (rowIndex == HoverLinha);
             for (int i = 0; i < 4; i++)
             {
                 if (a.Microsoft && i == 1) continue;   // conta Microsoft não tem monitor: sem botão de pausa
-                if (i == 3 && !hoverLinha) continue;   // 3.17.0: excluir fica escondido; só aparece ao passar o mouse na linha
-                RectangleF alvo = new RectangleF(ini + i * Slot + (Slot - lado) / 2f, cellBounds.Y + (cellBounds.Height - lado) / 2f, lado, lado);
-                bool hover = (rowIndex == HoverLinha && HoverZona == i + 1);
+                // 3.18.0: excluir desliza e aparece aos poucos (em vez de pipocar) conforme o mouse passa na linha
+                float revela = (i == 3) ? Revelar(rowIndex) : 1f;
+                if (i == 3 && revela <= 0.001f) continue;   // ainda escondido: nada a desenhar
+                float desloc = (i == 3) ? (1f - revela) * Slot * 0.45f : 0f;
+                RectangleF alvo = new RectangleF(ini + i * Slot + (Slot - lado) / 2f + desloc, cellBounds.Y + (cellBounds.Height - lado) / 2f, lado, lado);
+                float pop = Pop(rowIndex, i + 1);   // 0 normal .. 1 em foco: cor e fundo transicionam em vez de trocar de uma vez
                 bool inativo = (i == 1 && !a.Ativo);
                 Color c = inativo ? Color.FromArgb(95, 95, 95) : Color.FromArgb(185, 185, 185);
                 Color fundo = fundoCel;
-                if (hover && !inativo)
+                if (pop > 0.001f && !inativo)
                 {
-                    fundo = (i == 3) ? Color.FromArgb(196, 43, 28) : Color.FromArgb(82, 82, 82);
-                    using (SolidBrush b = new SolidBrush(fundo)) g.FillEllipse(b, alvo);
-                    c = Color.White;
+                    Color alvoFundo = (i == 3) ? Color.FromArgb(196, 43, 28) : Color.FromArgb(82, 82, 82);
+                    fundo = Misturar(fundoCel, alvoFundo, pop);
+                    c = Misturar(c, Color.White, pop);
                 }
                 else if (i == 0 && a.Microsoft) c = Color.FromArgb(96, 165, 250);   // escudo azul: ativar funções (PIM)
                 else if (i == 0 && a.Ativo) c = Color.FromArgb(110, 210, 130);   // play verde quando o monitor está ativo
-                RectangleF r = new RectangleF(alvo.X + (lado - icone) / 2f, alvo.Y + (lado - icone) / 2f, icone, icone);
+                if (i == 3 && revela < 1f)
+                {
+                    fundo = Color.FromArgb((int)(fundo.A * revela), fundo.R, fundo.G, fundo.B);
+                    c = Color.FromArgb((int)(c.A * revela), c.R, c.G, c.B);
+                }
+                if (pop > 0.001f && !inativo)
+                    using (SolidBrush b = new SolidBrush(fundo)) g.FillEllipse(b, alvo);
+                float ladoIcone = icone * (1f + 0.12f * pop);   // ícone "pop": cresce um pouco no hover
+                RectangleF r = new RectangleF(alvo.X + (lado - ladoIcone) / 2f, alvo.Y + (lado - ladoIcone) / 2f, ladoIcone, ladoIcone);
                 switch (i)
                 {
                     case 0: if (a.Microsoft) Escudo(g, r, c, fundo); else Play(g, r, c); break;
@@ -1288,28 +1387,6 @@ namespace SenhaAD
             }
         }
 
-        static void Desfoque(Graphics g, Rectangle tr, Color c)
-        {
-            // 3.17.0: "blur" decorativo no lugar dos pontinhos — bolhas arredondadas com halo, sem nenhuma
-            // relação com o texto real (nem o comprimento): não revela nada, só parece um texto borrado.
-            float h = Math.Min(tr.Height * 0.4f, 12f);
-            float x = tr.X, cy = tr.Y + tr.Height / 2f;
-            for (int i = 0; i < 9 && x < tr.Right - 6; i++)
-            {
-                float w = h * (0.7f + 0.5f * ((i * 37) % 5) / 4f);
-                RectangleF r = new RectangleF(x, cy - h / 2f, w, h);
-                for (int camada = 2; camada >= 0; camada--)
-                {
-                    float cresc = camada * h * 0.22f;
-                    RectangleF rr = RectangleF.Inflate(r, cresc, cresc);
-                    int alpha = camada == 0 ? 150 : (camada == 1 ? 70 : 30);
-                    using (GraphicsPath gp = Kit.Round(rr, rr.Height / 2f))
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, c))) { g.FillPath(b, gp); }
-                }
-                x += w + h * 0.34f;
-            }
-        }
-
         static void Copiar(Graphics g, float cx, float cy, float w, Color c)
         {
             float s = w * 0.5f, o = w * 0.16f;
@@ -1348,7 +1425,7 @@ namespace SenhaAD
             }
             else
             {
-                Desfoque(g, tr, fc);
+                TextRenderer.DrawText(g, "••••••••", cellStyle.Font, tr, fc, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
             }
             float cy = cellBounds.Y + cellBounds.Height / 2f;
             float xOlho = cellBounds.Right - 4 - Botao / 2f;
@@ -1453,6 +1530,7 @@ $Cor = @{
     Suave  = [System.Drawing.Color]::FromArgb(150, 150, 150)
     Campo  = [System.Drawing.Color]::FromArgb(58, 58, 58)
     CampoH = [System.Drawing.Color]::FromArgb(78, 78, 78)
+    CampoSelecionado = [System.Drawing.Color]::FromArgb(60, 90, 130)
     Linha  = [System.Drawing.Color]::FromArgb(66, 66, 66)
     Foco   = [System.Drawing.Color]::FromArgb(140, 140, 140)
     Erro   = [System.Drawing.Color]::FromArgb(255, 120, 120)
@@ -2844,10 +2922,51 @@ $PaletaEtiquetas = @(
 )
 $ColunasOrdenaveis = 'Usuario', 'Dominio', 'Etiqueta', 'UltimaTroca', 'Vencimento', 'Validade', 'Situacao'
 
+function Get-CoresEtiquetasPersonalizadas {
+    # 3.18.0: cores de etiqueta escolhidas manualmente (nome -> "#RRGGBB"), gravadas no registro.
+    $chave = Join-Path $ChaveReg 'Etiquetas'
+    $m = @{}
+    if (Test-Path $chave) {
+        $p = Get-ItemProperty $chave
+        foreach ($prop in $p.PSObject.Properties) {
+            if ($prop.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') { continue }
+            $m[$prop.Name] = [string]$prop.Value
+        }
+    }
+    return $m
+}
+
+function Set-CorEtiqueta([string]$Nome, [System.Drawing.Color]$Cor) {
+    $chave = Join-Path $ChaveReg 'Etiquetas'
+    if (-not (Test-Path $chave)) { New-Item $chave -Force | Out-Null }
+    $hex = '#{0:X2}{1:X2}{2:X2}' -f $Cor.R, $Cor.G, $Cor.B
+    Set-ItemProperty $chave -Name $Nome -Value $hex
+}
+
+function Clear-CorEtiqueta([string]$Nome) {
+    $chave = Join-Path $ChaveReg 'Etiquetas'
+    if (Test-Path $chave) { Remove-ItemProperty $chave -Name $Nome -ErrorAction SilentlyContinue }
+}
+
 function Get-CorEtiqueta([string]$Nome) {
+    $pers = Get-CoresEtiquetasPersonalizadas
+    if ($pers.ContainsKey($Nome)) {
+        try { return [System.Drawing.ColorTranslator]::FromHtml($pers[$Nome]) } catch { }
+    }
     $s = 0
     foreach ($ch in $Nome.ToLower().ToCharArray()) { $s += [int]$ch }
     return $PaletaEtiquetas[$s % $PaletaEtiquetas.Count]
+}
+
+function Show-EscolherCorEtiqueta([string]$Nome) {
+    if (-not $Nome) { return }
+    $d = New-Object System.Windows.Forms.ColorDialog
+    $d.Color = Get-CorEtiqueta $Nome
+    $d.FullOpen = $true
+    if ($d.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    Set-CorEtiqueta $Nome $d.Color
+    Set-MensagemHub "Cor da etiqueta ""$Nome"" atualizada." $Cor.Ok
+    Update-TabelaHub -Forcar
 }
 
 function Get-Etiquetas { @(Get-Contas | ForEach-Object { $_.Etiqueta } | Where-Object { $_ } | Sort-Object -Unique) }
@@ -2946,6 +3065,11 @@ function Show-MenuEtiquetaLinha([string]$Id) {
         if ($v -and $v.Trim()) { Set-EtiquetaConta $Id $v }
     }.GetNewClosure())
     if ($c.Etiqueta) { $sem = $m.Items.Add('Remover etiqueta'); $sem.add_Click({ Set-EtiquetaConta $Id '' }.GetNewClosure()) }
+    if ($c.Etiqueta) {
+        [void]$m.Items.Add('-')
+        $cor = $m.Items.Add("Cor de ""$($c.Etiqueta)""…")
+        $cor.add_Click({ Show-EscolherCorEtiqueta $c.Etiqueta }.GetNewClosure())
+    }
     $m.Show([System.Windows.Forms.Cursor]::Position)
 }
 
@@ -3062,21 +3186,6 @@ function Update-TabelaHub([switch]$Forcar) {
     $filtro = [string]$h.FiltroEtiqueta
     $todas = @(Get-Contas)
     $h.DicasVenc = @{}
-
-    # 3.17.0: status em tempo real para a faixa fixa do rodapé — um ponto por conta, na cor da situação atual.
-    $coresStatus = @(); $nOk = 0; $nAtencao = 0; $nErro = 0
-    foreach ($c in $todas) {
-        $sitC = Get-SituacaoTexto $c (Test-MonitorAtivo $c.Id)
-        $coresStatus += $sitC[1]
-        if ($sitC[1] -eq $Cor.Erro) { $nErro++ } elseif ($sitC[1] -eq $Cor.Alerta) { $nAtencao++ } elseif ($sitC[1] -eq $Cor.Ok) { $nOk++ }
-    }
-    $h.StatusContas = $coresStatus
-    # Nota: sem relógio nem contador correndo aqui de propósito — parada quando ocioso, muda só quando algo muda de verdade.
-    $h.StatusResumo = if (-not $todas.Count) { 'Nenhuma conta cadastrada' }
-                      elseif ($nErro -gt 0) { "$nErro com problema · $nOk em dia" }
-                      elseif ($nAtencao -gt 0) { "$nAtencao em atenção · $nOk em dia" }
-                      else { "Tudo em dia ($nOk)" }
-    if ($h.BarraStatus) { $h.BarraStatus.Invalidate() }
 
     $linhas = foreach ($c in $todas) {
         if ($filtro -eq '(sem)' -and $c.Etiqueta) { continue }
@@ -3222,6 +3331,33 @@ function Set-MensagemHub([string]$Texto, $CorTexto = $Cor.Suave) {
         $h.Titulo.Text = $Texto; $h.Titulo.ForeColor = $(if ($CorTexto -eq $Cor.Suave) { $Cor.Titulo } else { $CorTexto })
         $h.TituloAte = (Get-Date).AddSeconds(3)
     }
+}
+
+# 3.18.0: barra de progresso grande no rodapé, no lugar da faixa de pontos de status (achada confusa). Sem um
+# sinal real de conclusão vindo do processo isolado do monitor, o avanço é estimado por tempo (como o indicador
+# "quase pronto" de várias transferências do Windows): enche de forma previsível até a duração estimada, segura
+# um instante em 100% e recolhe sozinha — tudo isso só enquanto o timer roda; ociosa, a barra fica parada e vazia.
+function Start-ProgressoHub([string]$Texto, [double]$DuracaoSeg = 6) {
+    $h = $script:Hub
+    $h.ProgOperacao = $true
+    $h.ProgInicio = Get-Date
+    $h.ProgDuracaoEstimada = [math]::Max(0.5, $DuracaoSeg)
+    $h.ProgTextoBase = $Texto
+    $h.ProgPct = 0.0
+    $h.ProgFimEm = $null
+    Set-MensagemHub "$Texto  0%" $Cor.Texto
+    Update-BarraProgresso
+    if ($h.TimerProgresso -and -not $h.TimerProgresso.Enabled) { $h.TimerProgresso.Start() }
+}
+
+function Update-BarraProgresso {
+    # redesenha o preenchimento da barra de progresso do rodapé a partir de $h.ProgPct; chamada pelo timer de
+    # animação e também ao redimensionar, para a barra acompanhar a largura da janela enquanto está em andamento.
+    $h = $script:Hub
+    if (-not $h.BarraProgresso -or -not $h.BarraProgressoPreench) { return }
+    $alt = $h.BarraProgresso.Height
+    $larg = [int]($h.BarraProgresso.Width * [math]::Min(1.0, [math]::Max(0.0, [double]$h.ProgPct)))
+    $h.BarraProgressoPreench.Size = New-Object System.Drawing.Size([math]::Max(0, $larg), $alt)
 }
 
 function Get-RetVisivel($Ret, [int]$MinL = 200, [int]$MinA = 120) {
@@ -4091,20 +4227,23 @@ function Update-LayoutHub {
         $h.CaixaBusca.Width = $largBusca - (D 40)
         $h.CaixaBusca.Top = [int](($altBarra - $h.CaixaBusca.PreferredHeight) / 2); $h.DicaBusca.Top = $h.CaixaBusca.Top
         $h.DicaBusca.Text = if ($largBusca -ge (D 300)) { 'Buscar conta, domínio ou etiqueta  (Ctrl+F)' } else { 'Buscar  (Ctrl+F)' }
-        $xm = $h.Busca.Right + (D 14)
-        $h.Mensagem.Visible = (($P + $Larg - $xm) -ge (D 80))
-        $h.Mensagem.Location = & $ponto $xm ($y + [int](($altBarra - $h.Mensagem.Height) / 2))
-        $h.Mensagem.Width = [math]::Max((D 40), $P + $Larg - $xm)
         $yTabela = $y + $altBarra + (D 10)
 
         # Rodapé, de baixo para cima
         Set-TextoRotulo $h.Versao $h.VersaoTexto $Larg
         $yb = $AltCli - $P - $h.Versao.Height
         $h.Versao.Location = & $ponto $P $yb
-        # 3.17.0: faixa de status em tempo real — sempre visível, logo acima da linha de versão, mesmo redimensionando.
-        $yb -= (D 4) + $h.BarraStatus.Height
-        $h.BarraStatus.Location = & $ponto $P $yb
-        $h.BarraStatus.Width = $Larg
+        # 3.18.0: a mensagem de status (a mesma de sempre, Set-MensagemHub) mudou da barra de ferramentas para
+        # cá, logo abaixo da barra de progresso — é onde o "Iniciando o monitor de X… NN%" aparece agora.
+        $h.Mensagem.Visible = $true
+        $yb -= (D 2) + $h.Mensagem.Height
+        $h.Mensagem.Location = & $ponto $P $yb
+        $h.Mensagem.Width = $Larg
+        # Barra de progresso grande — acompanha a largura da janela; parada e vazia quando não há nada em andamento.
+        $yb -= (D 6) + $h.BarraProgresso.Height
+        $h.BarraProgresso.Location = & $ponto $P $yb
+        $h.BarraProgresso.Width = $Larg
+        Update-BarraProgresso
         $h.FaixaAtu.Visible = [bool]$h.FaixaVisivel
         if ($h.FaixaVisivel) {
             $hf = D 44
@@ -6463,59 +6602,183 @@ function Show-MenuTitulo($Menu, $Botao) {
     $Menu.Show($Botao, (New-Object System.Drawing.Point($Botao.Width, ($Botao.Height + (D 2)))), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft)
 }
 
+function Limpar-PainelConteudo($Painel) {
+    foreach ($c in @($Painel.Controls)) { $c.Dispose() }
+    $Painel.Controls.Clear()
+}
+
+function Select-CategoriaConfig($Lbl) {
+    # realça a categoria clicada na barra lateral e troca o conteúdo pelo da sua categoria.
+    foreach ($o in $script:ConfigLinhas.Values) { $o.Tag.Selecionado = $false; $o.BackColor = $Cor.Cartao; $o.Font = New-Object System.Drawing.Font($o.Font, [System.Drawing.FontStyle]::Regular) }
+    $Lbl.Tag.Selecionado = $true; $Lbl.BackColor = $Cor.CampoSelecionado; $Lbl.Font = New-Object System.Drawing.Font($Lbl.Font, [System.Drawing.FontStyle]::Bold)
+    Limpar-PainelConteudo $script:ConfigPainelConteudo
+    & $Lbl.Tag.Builder $script:ConfigPainelConteudo
+}
+
+function New-ResumoAcaoConfig($Painel, [string]$Titulo, [string]$Descricao, [string]$TextoBotao, [scriptblock]$Acao) {
+    # categorias que continuam abrindo a tela já existente e testada (só a navegação até elas mudou)
+    $larg = $Painel.Width - (D 32)
+    $t = New-Rotulo $Titulo (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $d = New-Rotulo $Descricao (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
+    $b = New-Botao $TextoBotao (D 16) ($d.Bottom + (D 16)) (D 160) -Primario
+    $b.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; & $Acao; $fm.TopMost = $true; $fm.Activate() }.GetNewClosure())
+    $Painel.Controls.AddRange(@($t, $d, $b))
+}
+
+function Invoke-PainelConfigNotificacoes($Painel) {
+    New-ResumoAcaoConfig $Painel 'Notificações' 'Quando e como os avisos de vencimento aparecem: prazos, cores de atenção, som dos avisos e intervalo de consulta ao AD.' 'Abrir' { Invoke-AcaoHub 'Config' }
+}
+
+function Invoke-PainelConfigSons($Painel) {
+    # 3.18.0: categoria própria para os sons da interface — antes só existia escondido dentro de Notificações.
+    $larg = $Painel.Width - (D 32)
+    $t = New-Rotulo 'Sons' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $d = New-Rotulo 'Sons curtos e discretos ao usar os ícones de ação da tabela (play, pausar, renovar, excluir, copiar, revelar).' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
+    $tg = New-Object SenhaAD.Toggle
+    $tg.Text = 'Sons minimalistas ao usar os ícones'
+    $tg.Checked = [bool](Get-Preferencias).SomInterface
+    $tg.Location = New-Object System.Drawing.Point((D 16), ($d.Bottom + (D 16))); $tg.Size = New-Object System.Drawing.Size($larg, (D 28))
+    $tg.add_CheckedChanged({
+        $p = Get-Preferencias; $p.SomInterface = [int]$this.Checked; Save-Preferencias $p; $script:Pref = Get-Preferencias
+        if ($this.Checked) { Invoke-SomInterface }
+    })
+    $Painel.Controls.AddRange(@($t, $d, $tg))
+}
+
+function Invoke-PainelConfigEtiquetas($Painel) {
+    # 3.18.0: cor de cada etiqueta, editável aqui mesmo (clique na bolinha colorida abre o seletor de cor do Windows).
+    $larg = $Painel.Width - (D 32)
+    $t = New-Rotulo 'Etiquetas' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $d = New-Rotulo 'Clique na cor para escolher outra. Vale para todas as contas com essa etiqueta.' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
+    $y = $d.Bottom + (D 14)
+    $ctrls = [System.Collections.Generic.List[object]]::new(); $ctrls.Add($t); $ctrls.Add($d)
+    $lista = Get-Etiquetas
+    if (-not $lista.Count) {
+        $vazio = New-Rotulo 'Nenhuma etiqueta criada ainda. Use o botão direito numa conta > Etiqueta.' (D 16) $y $larg 9.5 'Regular' $Cor.Suave
+        $ctrls.Add($vazio)
+    } else {
+        foreach ($e in $lista) {
+            $sw = New-Object System.Windows.Forms.Label
+            $sw.Size = New-Object System.Drawing.Size((D 18), (D 18)); $sw.Location = New-Object System.Drawing.Point((D 16), $y)
+            $sw.Image = New-ImagemCor (Get-CorEtiqueta $e); $sw.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $sw.Tag = $e
+            $sw.add_Click({ Show-EscolherCorEtiqueta $this.Tag; Invoke-PainelConfigEtiquetas $Painel }.GetNewClosure())
+            $nome = New-Rotulo $e ($sw.Right + (D 10)) ($y - (D 1)) ($larg - $sw.Width - (D 10)) 9.75 'Regular' $Cor.Texto
+            $ctrls.Add($sw); $ctrls.Add($nome)
+            $y += D 28
+        }
+    }
+    Limpar-PainelConteudo $Painel
+    $Painel.Controls.AddRange($ctrls.ToArray())
+}
+
+function Invoke-PainelConfigFerramentas($Painel) {
+    # 3.18.0: as mesmas ações do menu ⋯ "Mais", também aqui dentro (o menu ⋯ continua existindo como estava).
+    $larg = $Painel.Width - (D 32)
+    $t = New-Rotulo 'Ferramentas' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $y = $t.Bottom + (D 14)
+    $ctrls = [System.Collections.Generic.List[object]]::new(); $ctrls.Add($t)
+    $modo = Get-ModoCofre
+    $itens = [System.Collections.Generic.List[object]]::new()
+    if ($modo -ne 'Windows') {
+        if (Test-CofreAberto) { $itens.Add(@{ Nome = 'senha'; Texto = 'Bloquear o cofre agora'; Botao = 'Bloquear'; Acao = { Lock-Cofre 'manual'; Set-MensagemHub 'Cofre bloqueado.' } }) }
+        else { $itens.Add(@{ Nome = 'senha'; Texto = 'Desbloquear o cofre'; Botao = 'Desbloquear'; Acao = { if (Unlock-Cofre 'usar o cofre') { Set-MensagemHub 'Cofre desbloqueado.' $Cor.Ok } } }) }
+    }
+    $itens.Add(@{ Nome = 'senha'; Texto = 'Exportar backup criptografado'; Botao = 'Exportar'; Acao = { Export-BackupCofre } })
+    $itens.Add(@{ Nome = 'senha'; Texto = 'Importar backup'; Botao = 'Importar'; Acao = { Import-BackupCofre } })
+    $txtFiltro = if ($script:Hub.FiltroEtiqueta) { "Filtrar por etiqueta (atual: $($script:Hub.FiltroEtiqueta))" } else { 'Filtrar por etiqueta' }
+    $itens.Add(@{ Nome = 'etiqueta'; Texto = $txtFiltro; Botao = 'Filtrar'; Acao = { Show-MenuFiltroEtiqueta } })
+    $itens.Add(@{ Nome = 'atualizar'; Texto = 'Atualizar a partir de um arquivo .zip'; Botao = 'Escolher…'; Acao = { Invoke-AtualizacaoHub } })
+    $itens.Add(@{ Nome = 'mais'; Texto = "Novidades (notas da versão $VersaoApp)"; Botao = 'Ver'; Acao = { Show-Novidades } })
+    $itens.Add(@{ Nome = 'terminal'; Texto = 'Exportar diagnóstico'; Botao = 'Exportar'; Acao = { Export-Diagnostico } })
+    $itens.Add(@{ Nome = 'terminal'; Texto = 'Pasta de registros'; Botao = 'Abrir'; Acao = { if (-not (Test-Path $DirLogs)) { New-Item -ItemType Directory $DirLogs -Force | Out-Null }; Start-Process explorer.exe $DirLogs } })
+    $itens.Add(@{ Nome = 'usuario'; Texto = 'Conta Microsoft (Entra ID)'; Botao = 'Abrir'; Acao = { Show-ContaMicrosoft } })
+    foreach ($it in $itens) {
+        try { $ic = New-Object System.Windows.Forms.PictureBox; $ic.BackColor = $Cor.Cartao; $ic.Size = New-Object System.Drawing.Size((D 18), (D 18)); $ic.Location = New-Object System.Drawing.Point((D 16), $y); $ic.Image = [SenhaAD.Kit]::IconeCampo($it.Nome, (D 18), $Cor.Suave); $ctrls.Add($ic) } catch { }
+        $largBotao = D 110
+        $rot = New-Rotulo $it.Texto (D 42) ($y + (D 1)) ($larg - (D 26) - $largBotao - (D 10)) 9.75 'Regular' $Cor.Texto
+        $b = New-Botao $it.Botao ($larg - $largBotao + (D 16)) ($y - (D 6)) $largBotao
+        $b.Height = D 30
+        $b.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; & $it.Acao; $fm.TopMost = $true; $fm.Activate() }.GetNewClosure())
+        $ctrls.Add($rot); $ctrls.Add($b)
+        $y += D 38
+    }
+    $Painel.Controls.AddRange($ctrls.ToArray())
+}
+
 function Show-MenuConfiguracoes {
     <#
-      3.17.0: janela própria de Configurações, com barra lateral (estilo Configurações do Teams) no lugar do
-      menu em lista que caía do ícone da engrenagem. Cada item abre a tela já existente e testada — esta janela
-      só organiza a navegação; ao fechar aquela tela, você volta para esta, que continua aberta.
+      3.18.0: janela de Configurações reescrita para ficar parecida com a tela de Configurações do Teams: barra
+      lateral de categorias + conteúdo ao lado, na MESMA janela (sem abrir uma janela nova a cada clique). Sons e
+      Etiquetas ganharam categoria própria com conteúdo de verdade embutido aqui; Notificações, Atualizações,
+      Proteção do cofre, Colunas e RSAT continuam abrindo a tela já existente e testada (um botão leva até elas —
+      só a navegação mudou, não aquelas telas). Ferramentas reúne as mesmas ações do menu ⋯, que continua existindo.
     #>
-    $W = D 460; $P = D 20; $LargSide = D 220
-    $itens = @(
-        @{ Nome = 'sino';       Texto = 'Notificações';            Acao = { Invoke-AcaoHub 'Config' } }
-        @{ Nome = 'atualizar';  Texto = 'Atualizações automáticas'; Acao = { Show-ConfigAtualizacao; Update-BotaoAtualizar } }
-        @{ Nome = 'senha';      Texto = 'Proteção do cofre';        Acao = { [void](Show-ProtecaoCofre); Update-TabelaHub -Forcar } }
-        @{ Nome = 'terminal';   Texto = 'Colunas da tabela';        Acao = { Show-MenuColunas } }
-        @{ Nome = 'ferramenta'; Texto = $(if ($script:RsatInst -and -not $script:RsatInst.Fim) { 'RSAT (instalando…)' } elseif (Test-RsatInstalado) { 'RSAT (já instalado)' } else { 'Instalar o RSAT' })
-          Acao = { if (-not (Test-RsatInstalado)) { Show-InstalarRsat } } }
-    )
+    $W = D 760; $H = D 560; $P = D 20; $LargSide = D 190
     $f = New-Object SenhaAD.DarkForm
-    $f.Radius = D 14; $f.Width = $W
+    $f.Radius = D 14; $f.Width = $W; $f.Height = $H
     $f.TopMost = $true; $f.ShowInTaskbar = $true; $f.Text = 'Configurações'
     $f.Controls.Add((New-Icone 1 $P ($P - (D 2))))
     $tit = New-Rotulo 'Configurações' ($P + (D 38)) ($P + (D 1)) ($W - 2 * $P - (D 38)) 11.25 'Bold' $Cor.Titulo
     $f.Controls.Add($tit); $f.Controls.Add((New-Fechar $W $P))
 
-    $painelLista = New-Object SenhaAD.RoundPanel
-    $painelLista.Radius = D 10; $painelLista.Fill = $Cor.Cartao; $painelLista.BackColor = $Cor.Cartao
-    $painelLista.Location = New-Object System.Drawing.Point($P, ($tit.Bottom + (D 12)))
-    $painelLista.Width = $W - 2 * $P
-    $f.Controls.Add($painelLista)
+    $yTopo = $tit.Bottom + (D 14)
+    $painelSide = New-Object SenhaAD.RoundPanel
+    $painelSide.Radius = D 10; $painelSide.Fill = $Cor.Cartao; $painelSide.BackColor = $Cor.Cartao
+    $painelSide.Location = New-Object System.Drawing.Point($P, $yTopo)
+    $painelSide.Size = New-Object System.Drawing.Size($LargSide, ($H - $yTopo - $P - (D 46)))
+    $f.Controls.Add($painelSide)
 
+    $painelConteudo = New-Object SenhaAD.RoundPanel
+    $painelConteudo.Radius = D 10; $painelConteudo.Fill = $Cor.Cartao; $painelConteudo.BackColor = $Cor.Cartao
+    $painelConteudo.Location = New-Object System.Drawing.Point(($painelSide.Right + (D 14)), $yTopo)
+    $painelConteudo.Size = New-Object System.Drawing.Size(($W - $painelSide.Right - (D 14) - $P), $painelSide.Height)
+    $painelConteudo.AutoScroll = $true
+    $f.Controls.Add($painelConteudo)
+
+    $itens = @(
+        @{ Chave = 'notificacoes'; Nome = 'sino';       Texto = 'Notificações';            Builder = ${function:Invoke-PainelConfigNotificacoes} }
+        @{ Chave = 'sons';         Nome = 'som';        Texto = 'Sons';                     Builder = ${function:Invoke-PainelConfigSons} }
+        @{ Chave = 'etiquetas';    Nome = 'etiqueta';    Texto = 'Etiquetas';                Builder = ${function:Invoke-PainelConfigEtiquetas} }
+        @{ Chave = 'atualizacoes'; Nome = 'atualizar';  Texto = 'Atualizações automáticas'; Builder = { param($pn) New-ResumoAcaoConfig $pn 'Atualizações automáticas' 'Canal de atualização, frequência de verificação e instalação automática de novas versões.' 'Abrir' { Show-ConfigAtualizacao; Update-BotaoAtualizar } } }
+        @{ Chave = 'cofre';        Nome = 'senha';      Texto = 'Proteção do cofre';        Builder = { param($pn) New-ResumoAcaoConfig $pn 'Proteção do cofre' 'Modo de proteção das senhas guardadas (Windows, Hello ou senha mestra) e o kit de recuperação.' 'Abrir' { [void](Show-ProtecaoCofre); Update-TabelaHub -Forcar } } }
+        @{ Chave = 'colunas';      Nome = 'terminal';   Texto = 'Colunas da tabela';        Builder = { param($pn) New-ResumoAcaoConfig $pn 'Colunas da tabela' 'Escolha quais colunas aparecem na lista de contas.' 'Abrir' { Show-MenuColunas } } }
+        @{ Chave = 'rsat';         Nome = 'ferramenta'; Texto = 'RSAT'
+          Builder = { param($pn) New-ResumoAcaoConfig $pn 'RSAT' 'Ferramentas de administração remota do AD, usadas quando disponíveis para consultas mais completas.' $(if ($script:RsatInst -and -not $script:RsatInst.Fim) { 'Instalando…' } elseif (Test-RsatInstalado) { 'Já instalado' } else { 'Instalar' }) { if (-not (Test-RsatInstalado)) { Show-InstalarRsat } } } }
+        @{ Chave = 'ferramentas';  Nome = 'mais';       Texto = 'Ferramentas';              Builder = ${function:Invoke-PainelConfigFerramentas} }
+    )
+    $linhas = @{}
     $y = D 6
     foreach ($it in $itens) {
         $lbl = New-Object System.Windows.Forms.Label
-        $lbl.Text = '   ' + $it.Texto
-        try { $lbl.Image = [SenhaAD.Kit]::IconeCampo($it.Nome, (D 18), $Cor.Texto) } catch { }
+        $lbl.Text = '  ' + $it.Texto
+        try { $lbl.Image = [SenhaAD.Kit]::IconeCampo($it.Nome, (D 16), $Cor.Texto) } catch { }
         $lbl.ImageAlign = 'MiddleLeft'; $lbl.TextAlign = 'MiddleLeft'
-        $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 9.75)
+        $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
         $lbl.ForeColor = $Cor.Titulo; $lbl.BackColor = $Cor.Cartao
-        $lbl.Size = New-Object System.Drawing.Size(($painelLista.Width - (D 12)), (D 38))
+        $lbl.Size = New-Object System.Drawing.Size(($painelSide.Width - (D 12)), (D 34))
         $lbl.Location = New-Object System.Drawing.Point((D 6), $y)
         $lbl.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $lbl.Padding = New-Object System.Windows.Forms.Padding((D 10), 0, 0, 0)
+        $lbl.Padding = New-Object System.Windows.Forms.Padding((D 8), 0, 0, 0)
         $lbl.Tag = $it
-        $lbl.add_MouseEnter({ $this.BackColor = $Cor.CampoH })
-        $lbl.add_MouseLeave({ $this.BackColor = $Cor.Cartao })
-        $lbl.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; & $this.Tag.Acao; $fm.TopMost = $true; $fm.Activate() })
-        $painelLista.Controls.Add($lbl)
+        $lbl.add_MouseEnter({ if (-not $this.Tag.Selecionado) { $this.BackColor = $Cor.CampoH } })
+        $lbl.add_MouseLeave({ if (-not $this.Tag.Selecionado) { $this.BackColor = $Cor.Cartao } })
+        $lbl.add_Click({ Select-CategoriaConfig $this })
+        $painelSide.Controls.Add($lbl)
+        $linhas[$it.Chave] = $lbl
         $y = $lbl.Bottom + (D 2)
     }
-    $painelLista.Height = $y + (D 8)
-    $f.Height = $painelLista.Bottom + $P
+    $script:ConfigLinhas = $linhas
+    $script:ConfigPainelConteudo = $painelConteudo
+
+    $leg = New-Rotulo 'As ações do menu ⋯ "Mais" também estão em Ferramentas, aqui ao lado.' $P ($painelSide.Bottom + (D 10)) ($W - 2 * $P) 8.25 'Regular' $Cor.Suave
+    $f.Controls.Add($leg)
+
     Set-Centro $f
     $f.add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $this.Close() } })
-    $f.add_Shown({ $this.Activate() })
+    $f.add_Shown({ $this.Activate(); Select-CategoriaConfig $script:ConfigLinhas['notificacoes'] })
     [void]$f.ShowDialog()
+    $script:ConfigLinhas = $null; $script:ConfigPainelConteudo = $null
     $f.Dispose()
 }
 
@@ -7169,33 +7432,42 @@ function Show-Hub {
     $verLbl = New-Rotulo $h.VersaoTexto 0 0 (D 400) 8.25 'Regular' ([System.Drawing.Color]::FromArgb(110, 110, 110))
     $f.Controls.AddRange(@($leg, $verLbl))
 
-    # 3.17.0: faixa de status em tempo real, fixa no rodapé (sobrevive a redimensionar); um ponto por conta
-    # cadastrada, na cor da situação atual. Atualiza a cada ciclo da tabela; parada quando não há nada novo.
-    $barraStatus = New-Object System.Windows.Forms.Panel
-    $barraStatus.BackColor = $f.BackColor
-    $barraStatus.Height = D 18
-    $f.Controls.Add($barraStatus)
-    $barraStatus.add_Paint({
-        $g = $_.Graphics; $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    # 3.18.0: barra de progresso grande no rodapé, no lugar da faixa de pontos (achada confusa/poluída). Acompanha
+    # a largura da janela; cinza e parada quando não há nada em andamento, preenche de forma previsível durante
+    # uma operação (iniciar monitor, verificar, trocar senha), como o indicador de uma transferência do Windows.
+    $trilhoProg = New-Object SenhaAD.RoundPanel
+    $trilhoProg.Radius = D 5; $trilhoProg.Fill = [System.Drawing.Color]::FromArgb(55, 55, 58); $trilhoProg.BackColor = $f.BackColor
+    $trilhoProg.Height = D 10
+    $barraProg = New-Object SenhaAD.RoundPanel
+    $barraProg.Radius = D 5; $barraProg.Fill = [System.Drawing.Color]::FromArgb(96, 165, 250); $barraProg.BackColor = $trilhoProg.Fill
+    $barraProg.Location = New-Object System.Drawing.Point(0, 0); $barraProg.Height = D 10; $barraProg.Width = 0
+    $trilhoProg.Controls.Add($barraProg)
+    $f.Controls.Add($trilhoProg)
+    $h.BarraProgresso = $trilhoProg; $h.BarraProgressoPreench = $barraProg
+    $h.ProgPct = 0.0; $h.ProgOperacao = $false
+    $h.TimerProgresso = New-Object System.Windows.Forms.Timer
+    $h.TimerProgresso.Interval = 60
+    $h.TimerProgresso.add_Tick({
         $hh = $script:Hub
-        $texto = [string]$hh.StatusResumo
-        $fonte = New-Object System.Drawing.Font('Segoe UI', 7.75)
-        $r = D 3; $diam = 2 * $r; $gap = D 5
-        $larguraDots = if ($hh.StatusContas) { $hh.StatusContas.Count * ($diam + $gap) } else { 0 }
-        $trTexto = New-Object System.Drawing.Rectangle(0, 0, [math]::Max(0, $this.Width - $larguraDots - (D 8)), $this.Height)
-        [System.Windows.Forms.TextRenderer]::DrawText($g, $texto, $fonte, $trTexto, [System.Drawing.Color]::FromArgb(130, 130, 130), [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis)
-        if (-not $hh.StatusContas) { return }
-        $x = $this.Width - $larguraDots
-        $cy = [int]($this.Height / 2)
-        foreach ($cor in $hh.StatusContas) {
-            if ($x -gt $this.Width - $diam) { break }
-            $br = New-Object System.Drawing.SolidBrush($cor)
-            $g.FillEllipse($br, $x, ($cy - $r), $diam, $diam)
-            $br.Dispose()
-            $x += $diam + $gap
+        if ($hh.ProgOperacao) {
+            $decorrido = ((Get-Date) - $hh.ProgInicio).TotalSeconds
+            if ($decorrido -ge $hh.ProgDuracaoEstimada) {
+                $hh.ProgOperacao = $false; $hh.ProgPct = 1.0; $hh.ProgFimEm = (Get-Date).AddMilliseconds(500)
+            } else {
+                $hh.ProgPct = [math]::Min(0.97, $decorrido / $hh.ProgDuracaoEstimada)
+                $hh.Mensagem.Text = '{0}  {1}%' -f $hh.ProgTextoBase, [int]([math]::Round($hh.ProgPct * 100))
+            }
+            Update-BarraProgresso
+        } elseif ($hh.ProgFimEm -and (Get-Date) -lt $hh.ProgFimEm) {
+            # segura em 100% por um instante antes de recolher
+        } elseif ($hh.ProgPct -gt 0.001) {
+            $hh.ProgPct = [math]::Max(0.0, $hh.ProgPct - 0.1)
+            Update-BarraProgresso
+        } else {
+            $hh.ProgPct = 0.0
+            $this.Stop()
         }
     })
-    $h.BarraStatus = $barraStatus
 
     # Faixa do rodapé: "nova versão disponível" em tempo real + Atualizar agora
     $faixa = New-Object SenhaAD.RoundPanel
@@ -7226,7 +7498,7 @@ function Show-Hub {
     $h.Salvar = $bSalvarConta; $h.Limpar = $bLimpar; $h.Mensagem = $msg; $h.Sec2 = $sec2
     $h.Caixa = $caixa; $h.Grade = $g; $h.Vazio = $vazio; $h.Acoes = $botoesAcao; $h.Legenda = $leg; $h.Versao = $verLbl
     # controles que só existem no painel completo (somem na miniatura)
-    $h.SoNormal = @($bNova, $bEngr, $bSino, $bMais, $sepJanela, $pnBusca, $bFiltro, $sub, $sec1, $bSalvarConta, $bLimpar, $msg, $sec2, $leg, $verLbl, $barraStatus) + $botoesAcao +
+    $h.SoNormal = @($bNova, $bEngr, $bSino, $bMais, $sepJanela, $pnBusca, $bFiltro, $sub, $sec1, $bSalvarConta, $bLimpar, $msg, $sec2, $leg, $verLbl, $trilhoProg) + $botoesAcao +
                   @($h.Campos | ForEach-Object { $_.Rotulo; $_.Painel })
 
     # Toggle "Monitorar": liga = inicia o monitor (pede a senha no runas); desliga = para o monitor.
@@ -7291,11 +7563,9 @@ function Show-Hub {
             elseif ($nome -in 'Usuario', 'Dominio' -and -not $script:Hub.Mini) { $cur = [System.Windows.Forms.Cursors]::IBeam }
         }
         if ([SenhaAD.AcoesCell]::HoverLinha -ne $hl -or [SenhaAD.AcoesCell]::HoverZona -ne $hz) {
-            $antiga = [SenhaAD.AcoesCell]::HoverLinha
+            # 3.18.0: só muda o alvo da animação (desliza/pop); quem redesenha, quadro a quadro, é o timer abaixo
             [SenhaAD.AcoesCell]::HoverLinha = $hl; [SenhaAD.AcoesCell]::HoverZona = $hz
-            $ci = $this.Columns['Acoes'].Index
-            if ($antiga -ge 0 -and $antiga -lt $this.Rows.Count) { $this.InvalidateCell($ci, $antiga) }
-            if ($hl -ge 0) { $this.InvalidateCell($ci, $hl) }
+            if ($script:Hub.TimerAnimAcoes -and -not $script:Hub.TimerAnimAcoes.Enabled) { $script:Hub.TimerAnimAcoes.Start() }
         }
         $this.Cursor = $cur
     })
@@ -7303,7 +7573,7 @@ function Show-Hub {
         $r = [SenhaAD.AcoesCell]::HoverLinha
         if ($r -ge 0) {
             [SenhaAD.AcoesCell]::HoverLinha = -1; [SenhaAD.AcoesCell]::HoverZona = 0
-            if ($r -lt $this.Rows.Count) { $this.InvalidateCell($this.Columns['Acoes'].Index, $r) }
+            if ($script:Hub.TimerAnimAcoes -and -not $script:Hub.TimerAnimAcoes.Enabled) { $script:Hub.TimerAnimAcoes.Start() }
         }
     })
     $g.add_CellToolTipTextNeeded({
@@ -7324,6 +7594,15 @@ function Show-Hub {
         if ($_.Button -eq 'Right') { Show-MenuColunas; return }
         $nome = $this.Columns[$_.ColumnIndex].Name
         if ($nome -in $ColunasOrdenaveis) { Set-OrdemHub $nome }
+    })
+    # 3.18.0: animação do hover na coluna Ações (desliza o X, "pop" no ícone); roda só enquanto algo se move
+    $h.TimerAnimAcoes = New-Object System.Windows.Forms.Timer
+    $h.TimerAnimAcoes.Interval = 16
+    $h.TimerAnimAcoes.add_Tick({
+        $continuar = [SenhaAD.AcoesCell]::Avancar(0.18)
+        $grade = $script:Hub.Grade
+        if ($grade -and $grade.Columns['Acoes']) { $grade.InvalidateColumn($grade.Columns['Acoes'].Index) }
+        if (-not $continuar) { $this.Stop() }
     })
     $h.TimerColunas = New-Object System.Windows.Forms.Timer
     $h.TimerColunas.Interval = 20
@@ -7359,7 +7638,7 @@ function Show-Hub {
         }
         $c.Monitorar = [bool]$row.Cells[0].Value
         Save-Conta $c
-        if ($c.Monitorar) { Set-MensagemHub "Iniciando o monitor de $($c.Usuario)…" $Cor.Texto; [void](Start-ViaRunas $c) }
+        if ($c.Monitorar) { Start-ProgressoHub "Iniciando o monitor de $($c.Usuario)…" 6; [void](Start-ViaRunas $c) }
         else { [void](Send-Sinal $c.Id 'Sair'); Set-MensagemHub "Monitor de $($c.Usuario) desligado."; Add-Notificacao 'parada' "Monitor de $($c.Usuario) desligado" 'O monitoramento foi desligado no painel.' 2 "conta:$($c.Id)" }
         Update-TabelaHub -Forcar
     })
@@ -7592,16 +7871,16 @@ function Invoke-AcaoHub([string]$AcaoHub, [string]$Id = '') {
         'Iniciar' {
             if ($ativo) { Set-MensagemHub "O monitor de $($c.Usuario) já está em execução." ; return }
             if (-not $c.Monitorar) { $c.Monitorar = $true; Save-Conta $c }
-            Set-MensagemHub "Iniciando o monitor de $($c.Usuario)…" $Cor.Texto
+            Start-ProgressoHub "Iniciando o monitor de $($c.Usuario)…" 6
             Start-ViaRunas $c
         }
         'Verificar' {
-            if ($ativo) { [void](Send-Sinal $c.Id 'Status'); Set-MensagemHub "Consultando o AD para $($c.Usuario)..." $Cor.Texto }
-            else { Set-MensagemHub "Iniciando o monitor de $($c.Usuario) para consultar o AD…" $Cor.Texto; [void](Start-ViaRunas $c 'Status') }
+            if ($ativo) { [void](Send-Sinal $c.Id 'Status'); Start-ProgressoHub "Consultando o AD para $($c.Usuario)..." 4 }
+            else { Start-ProgressoHub "Iniciando o monitor de $($c.Usuario) para consultar o AD…" 7; [void](Start-ViaRunas $c 'Status') }
         }
         'Trocar' {
-            if ($ativo) { [void](Send-Sinal $c.Id 'Trocar'); Set-MensagemHub "Abrindo a troca de senha de $($c.Usuario)..." $Cor.Texto }
-            else { Set-MensagemHub "Abrindo a troca de senha de $($c.Usuario)…" $Cor.Texto; [void](Start-ViaRunas $c 'Trocar') }
+            if ($ativo) { [void](Send-Sinal $c.Id 'Trocar'); Start-ProgressoHub "Abrindo a troca de senha de $($c.Usuario)..." 4 }
+            else { Start-ProgressoHub "Abrindo a troca de senha de $($c.Usuario)…" 7; [void](Start-ViaRunas $c 'Trocar') }
         }
         'Parar' {
             if ($ativo) { [void](Send-Sinal $c.Id 'Sair'); Set-MensagemHub "Monitor de $($c.Usuario) encerrado."; Add-Notificacao 'parada' "Monitor de $($c.Usuario) parado" 'Parado pelo painel.' 2 "conta:$($c.Id)" } else { Set-MensagemHub "O monitor de $($c.Usuario) não está em execução." }
