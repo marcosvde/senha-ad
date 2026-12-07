@@ -37,11 +37,17 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.18.0'
+$VersaoApp = '3.19.0'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.19.0' = @(
+        'Melhoria: remap completo da tela de Configurações. As categorias que só mostravam um resumo e um botão "Abrir" (Notificações, Atualizações automáticas, Proteção do cofre, Colunas da tabela, RSAT) agora têm o conteúdo de verdade direto na aba, sem abrir nenhuma janela à parte — igual já acontecia em Sons, Etiquetas e Ferramentas.',
+        'Correção: margens que cortavam o conteúdo quando a lista de uma categoria ficava alta o bastante para precisar rolar.',
+        'Melhoria: "Colunas da tabela" virou uma lista de interruptores dentro da aba (era um menu de clique direito).',
+        'Correção: botão fechar (X) agora cobre todas as categorias de Configurações, já que nenhuma delas abre mais uma janela separada sem ele.'
+    )
     '3.18.0' = @(
         'Melhoria: o desfoque da senha escondida voltou a ser os pontinhos de antes (a versão anterior não agradou).',
         'Melhoria: a faixa de status do rodapé (com o resumo e um ponto colorido por conta) saiu — era informação demais para pouca utilidade. No lugar, uma barra de progresso grande, do tamanho da janela, mostra o andamento de cada ação em tempo real (com percentual escrito logo abaixo). Como o monitor roda num processo isolado por conta, sem um sinal exato de cada etapa concluída, o percentual é uma estimativa por tempo — como o indicador de várias transferências do Windows — não um acompanhamento exato do processo.',
@@ -6609,29 +6615,146 @@ function Limpar-PainelConteudo($Painel) {
 
 function Select-CategoriaConfig($Lbl) {
     # realça a categoria clicada na barra lateral e troca o conteúdo pelo da sua categoria.
+    if ($script:ConfigAoSair) { try { & $script:ConfigAoSair } catch { }; $script:ConfigAoSair = $null }
     foreach ($o in $script:ConfigLinhas.Values) { $o.Tag.Selecionado = $false; $o.BackColor = $Cor.Cartao; $o.Font = New-Object System.Drawing.Font($o.Font, [System.Drawing.FontStyle]::Regular) }
     $Lbl.Tag.Selecionado = $true; $Lbl.BackColor = $Cor.CampoSelecionado; $Lbl.Font = New-Object System.Drawing.Font($Lbl.Font, [System.Drawing.FontStyle]::Bold)
     Limpar-PainelConteudo $script:ConfigPainelConteudo
     & $Lbl.Tag.Builder $script:ConfigPainelConteudo
 }
 
-function New-ResumoAcaoConfig($Painel, [string]$Titulo, [string]$Descricao, [string]$TextoBotao, [scriptblock]$Acao) {
-    # categorias que continuam abrindo a tela já existente e testada (só a navegação até elas mudou)
-    $larg = $Painel.Width - (D 32)
-    $t = New-Rotulo $Titulo (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
-    $d = New-Rotulo $Descricao (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
-    $b = New-Botao $TextoBotao (D 16) ($d.Bottom + (D 16)) (D 160) -Primario
-    $b.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; & $Acao; $fm.TopMost = $true; $fm.Activate() }.GetNewClosure())
-    $Painel.Controls.AddRange(@($t, $d, $b))
+function Get-LargConfig($Painel) {
+    # 3.19.0: margem fixa (16 de cada lado + 16 reservados pra barra de rolagem) em vez de $Painel.Width - 32 —
+    # era isso que cortava o conteúdo quando a lista ficava alta e a barra de rolagem aparecia (margens "bugadas").
+    return $Painel.Width - (D 48)
 }
 
 function Invoke-PainelConfigNotificacoes($Painel) {
-    New-ResumoAcaoConfig $Painel 'Notificações' 'Quando e como os avisos de vencimento aparecem: prazos, cores de atenção, som dos avisos e intervalo de consulta ao AD.' 'Abrir' { Invoke-AcaoHub 'Config' }
+    # 3.19.0: conteúdo de verdade embutido aqui (antes era só um resumo + botão "Abrir" que chamava Show-Configuracoes).
+    $pref = Get-Preferencias
+    $larg = Get-LargConfig $Painel
+    $ctrls = [System.Collections.Generic.List[object]]::new()
+    $t = New-Rotulo 'Notificações' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $d = New-Rotulo 'Defina quando e como os avisos de vencimento aparecem. Vale para todas as contas monitoradas.' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
+    $ctrls.Add($t); $ctrls.Add($d)
+    $y = $d.Bottom + (D 14)
+    $passos = [ordered]@{}
+    $linhas = @(
+        @{ Secao = 'Avisos' }
+        @{ Chave = 'ValidadeDias';      Texto = 'Validade da senha (dias)';              Min = 1; Max = 365 }
+        @{ Chave = 'IntervaloDias';     Texto = 'Avisar de quantos em quantos dias';     Min = 1; Max = 90 }
+        @{ Chave = 'DiarioUltimosDias'; Texto = 'Aviso diário nos últimos (dias)';       Min = 0; Max = 30 }
+        @{ Chave = 'AdiarHoras';        Texto = '"Lembrar mais tarde" adia por (horas)'; Min = 1; Max = 72 }
+        @{ Secao = 'Ícones de atenção' }
+        @{ Chave = 'AtencaoDias';       Texto = 'Âmbar a partir de (dias restantes)';    Min = 0; Max = 90; Nivel = 2 }
+        @{ Chave = 'UrgenteDias';       Texto = 'Vermelho a partir de (dias restantes)'; Min = 0; Max = 30; Nivel = 3 }
+        @{ Secao = 'Funcionamento' }
+        @{ Chave = 'ConsultaMinutos';   Texto = 'Consultar o AD a cada (minutos)';       Min = 5; Max = 720 }
+    )
+    foreach ($ln in $linhas) {
+        if ($ln.Secao) {
+            $y += D 14
+            $s = New-Rotulo $ln.Secao.ToUpper() (D 16) $y $larg 8.25 'Bold' $Cor.Suave
+            $ctrls.Add($s); $y = $s.Bottom + (D 4)
+            continue
+        }
+        $xTexto = D 16
+        if ($ln.Nivel) { $ctrls.Add((New-Icone $ln.Nivel (D 16) ($y + (D 7)) 18)); $xTexto = D 42 }
+        $rot = New-Rotulo $ln.Texto $xTexto ($y + (D 6)) ($larg - (D 126) - ($xTexto - (D 16))) 9.75 'Regular' $Cor.Texto
+        $ctrls.Add($rot)
+        $pas = New-Passo $ln.Min $ln.Max ([int]$pref[$ln.Chave]) ((D 16) + $larg - (D 116)) $y
+        $ctrls.Add($pas)
+        $passos[$ln.Chave] = $pas
+        $y += D 40
+    }
+    $som = New-Object SenhaAD.Toggle
+    $som.Text = 'Tocar som nos avisos'; $som.Checked = [bool]$pref.Som
+    $som.Location = New-Object System.Drawing.Point((D 16), $y); $som.Size = New-Object System.Drawing.Size($larg, (D 28))
+    $ctrls.Add($som); $y += D 34
+    $vencAD = New-Object SenhaAD.Toggle
+    $vencAD.Text = 'Usar o vencimento informado pelo AD (quando disponível)'; $vencAD.Checked = [bool]$pref.UsarVencimentoAD
+    $vencAD.Location = New-Object System.Drawing.Point((D 16), $y); $vencAD.Size = New-Object System.Drawing.Size($larg, (D 28))
+    $ctrls.Add($vencAD); $y += D 34
+    $inicio = New-Object SenhaAD.Toggle
+    $inicio.Text = 'Iniciar com o Windows'; $inicio.Checked = Test-Path (Get-CaminhoAtalhoInicio)
+    $inicio.Location = New-Object System.Drawing.Point((D 16), $y); $inicio.Size = New-Object System.Drawing.Size($larg, (D 28))
+    $ctrls.Add($inicio); $y += D 40
+
+    $previaPn = New-Object SenhaAD.RoundPanel
+    $previaPn.Radius = D 10; $previaPn.Fill = $Cor.Campo; $previaPn.BackColor = $Cor.Campo
+    $previaPn.Location = New-Object System.Drawing.Point((D 16), $y)
+    $previaPn.Width = $larg
+    $previa = New-Rotulo ' ' (D 12) (D 10) ($larg - (D 24)) 9 'Regular' $Cor.Texto
+    $previa.BackColor = $Cor.Campo
+    $previaPn.Controls.Add($previa)
+    $ctrls.Add($previaPn)
+
+    $terco = [int](($larg - (D 16)) / 3)
+    $bTestar = New-Botao 'Testar aviso' (D 16) 0 $terco
+    $bPadrao = New-Botao 'Restaurar padrão' ((D 16) + $terco + (D 8)) 0 $terco
+    $bSalvar = New-Botao 'Salvar' ((D 16) + 2 * ($terco + (D 8))) 0 $terco -Primario
+    $ctrls.Add($bTestar); $ctrls.Add($bPadrao); $ctrls.Add($bSalvar)
+
+    Limpar-PainelConteudo $Painel
+    $Painel.Controls.AddRange($ctrls.ToArray())
+
+    $script:Cfg = @{ Passos = $passos; Som = $som; VencAD = $vencAD; SomInterface = @{ Checked = [bool]$pref.SomInterface }
+                     Previa = $previa; PreviaPn = $previaPn; Larg = $larg - (D 24); Botoes = @($bTestar, $bPadrao, $bSalvar) }
+    $script:Cfg.Posicionar = {
+        # sem GetNewClosure: Update-PreviaConfig chama isto bem depois de a função que criou os botões já ter
+        # retornado, então tudo aqui vem de $script:Cfg (escopo dinâmico), nunca de uma variável local daquela função.
+        $cf = $script:Cfg
+        $cf.PreviaPn.Height = $cf.Previa.Bottom + (D 10)
+        $yb = $cf.PreviaPn.Bottom + (D 16)
+        foreach ($b in $cf.Botoes) { $b.Top = $yb }
+    }
+    $som.add_CheckedChanged({ Update-PreviaConfig })
+    $vencAD.add_CheckedChanged({ Update-PreviaConfig })
+    Update-PreviaConfig
+
+    $bPadrao.add_Click({
+        foreach ($k in $script:Cfg.Passos.Keys) { Set-Passo $script:Cfg.Passos[$k] ([int]$PrefPadrao[$k]) }
+        $script:Cfg.Som.Checked = [bool]$PrefPadrao.Som
+        $script:Cfg.VencAD.Checked = [bool]$PrefPadrao.UsarVencimentoAD
+        Update-PreviaConfig
+    })
+    $bTestar.add_Click({
+        $p = Get-PrefDaTela
+        $antes = $script:Pref; $script:Pref = $p
+        $antesNome = $script:NomeConta
+        if (-not $script:NomeConta) { $script:NomeConta = 'conta.exemplo (dominio.local)' }
+        $marcos = @(Get-Marcos $p)
+        $d = if ($marcos.Count) { $marcos[0] } else { [math]::Max(1, $p.DiarioUltimosDias) }
+        $agora = Get-Date
+        $info = [pscustomobject]@{
+            UltimaTroca = $agora.AddDays(-($p.ValidadeDias - $d)); Chave = ''; Expira = $agora.AddDays($d).AddHours(1)
+            DiasRestantes = $d; Expirada = $false; TrocaObrigatoria = $false; NuncaExpira = $false
+            Nivel = Get-Nivel $d $false $p; Pct = 0; DN = ''; Servidor = 'teste'; ConsultadoEm = $agora
+        }
+        $c = Get-ConteudoAviso $info
+        $c.Titulo = "$($c.Titulo) (teste)"; $c.Acao = 'Fechar'; $c.AcaoSec = 'Fechar'
+        $fm = $this.FindForm(); $fm.TopMost = $false
+        Show-Aviso $c
+        $fm.TopMost = $true; $fm.Activate()
+        $script:Pref = $antes; $script:NomeConta = $antesNome
+    })
+    $bSalvar.add_Click({
+        $p = Get-PrefDaTela
+        $p.SomInterface = [int](Get-Preferencias).SomInterface   # a categoria "Sons" cuida desse campo; preserva o valor atual
+        if ($p.UrgenteDias -gt $p.AtencaoDias) { $p.UrgenteDias = $p.AtencaoDias }
+        if ($p.IntervaloDias -ge $p.ValidadeDias) { $p.IntervaloDias = [math]::Max(1, $p.ValidadeDias - 1) }
+        Save-Preferencias $p
+        try { Set-InicioAutomatico $inicio.Checked } catch { }
+        $script:Pref = Get-Preferencias
+        foreach ($cc in Get-Contas) { [void](Send-Sinal $cc.Id 'Config') }
+        Set-MensagemHub 'Notificações salvas.' $Cor.Ok
+    }.GetNewClosure())
+    & $script:Cfg.Posicionar
+    $script:ConfigAoSair = { $script:Cfg = $null }
 }
 
 function Invoke-PainelConfigSons($Painel) {
     # 3.18.0: categoria própria para os sons da interface — antes só existia escondido dentro de Notificações.
-    $larg = $Painel.Width - (D 32)
+    $larg = Get-LargConfig $Painel
     $t = New-Rotulo 'Sons' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
     $d = New-Rotulo 'Sons curtos e discretos ao usar os ícones de ação da tabela (play, pausar, renovar, excluir, copiar, revelar).' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
     $tg = New-Object SenhaAD.Toggle
@@ -6642,12 +6765,13 @@ function Invoke-PainelConfigSons($Painel) {
         $p = Get-Preferencias; $p.SomInterface = [int]$this.Checked; Save-Preferencias $p; $script:Pref = Get-Preferencias
         if ($this.Checked) { Invoke-SomInterface }
     })
+    Limpar-PainelConteudo $Painel
     $Painel.Controls.AddRange(@($t, $d, $tg))
 }
 
 function Invoke-PainelConfigEtiquetas($Painel) {
     # 3.18.0: cor de cada etiqueta, editável aqui mesmo (clique na bolinha colorida abre o seletor de cor do Windows).
-    $larg = $Painel.Width - (D 32)
+    $larg = Get-LargConfig $Painel
     $t = New-Rotulo 'Etiquetas' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
     $d = New-Rotulo 'Clique na cor para escolher outra. Vale para todas as contas com essa etiqueta.' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
     $y = $d.Bottom + (D 14)
@@ -6672,9 +6796,298 @@ function Invoke-PainelConfigEtiquetas($Painel) {
     $Painel.Controls.AddRange($ctrls.ToArray())
 }
 
+function Invoke-PainelConfigAtualizacoes($Painel) {
+    # 3.19.0: antes era só um resumo + botão "Abrir" que chamava Show-ConfigAtualizacao numa janela à parte.
+    $cfg = Get-ConfigAtualizacao
+    $larg = Get-LargConfig $Painel
+    $ctrls = [System.Collections.Generic.List[object]]::new()
+    $t = New-Rotulo 'Atualizações automáticas' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $d = New-Rotulo "Versão instalada: $VersaoApp. Novas versões vêm do canal abaixo, sempre com as notas do que mudou." (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
+    $ctrls.Add($t); $ctrls.Add($d)
+    $y = $d.Bottom + (D 16)
+
+    $cCanal = New-CampoIcone 'Canal de atualização' 'servidor' $Painel -Dica 'pasta (\\servidor\SenhaAD, OneDrive) ou https://…' `
+                  -Ajuda 'Pasta ou endereço onde o Gerar-Pacote.ps1 publica o ultima.json e o .zip. Vazio = sem atualização automática.' -Valor $cfg.Canal
+    $bPasta = New-Botao 'Pasta…' 0 0 (D 84)
+    $ctrls.Add($bPasta)
+    $y = Set-PosCampo $cCanal (D 16) $y ($larg - (D 94))
+    $bPasta.Location = New-Object System.Drawing.Point(((D 16) + $larg - (D 84)), $cCanal.Painel.Top)
+    $bPasta.Height = $cCanal.Painel.Height
+    $y += D 18
+
+    $segmentos = {
+        param($Titulo, $Opcoes, $Atual, $Y)
+        $l = New-Rotulo $Titulo (D 16) $Y $larg 9 'Bold' $Cor.Texto
+        $ctrls.Add($l)
+        $yy = $l.Bottom + (D 6)
+        $n = $Opcoes.Count; $gap = D 8; $w = [int](($larg - ($n - 1) * $gap) / $n)
+        $botoes = @()
+        for ($i = 0; $i -lt $n; $i++) {
+            $b = New-Botao $Opcoes[$i][1] ((D 16) + $i * ($w + $gap)) $yy $w
+            $ctrls.Add($b); $botoes += $b
+        }
+        $grupo = @{ Botoes = $botoes; Valor = $Atual }
+        for ($i = 0; $i -lt $n; $i++) {
+            $botoes[$i].Tag = @{ Valor = [string]$Opcoes[$i][0]; Grupo = $grupo }
+            $botoes[$i].add_Click({ Set-SegmentoAtivo $this.Tag.Grupo $this.Tag.Valor; if ($script:DlgCfgAtu) { & $script:DlgCfgAtu.Explicar } })
+        }
+        Set-SegmentoAtivo $grupo $Atual
+        @{ Grupo = $grupo; Fim = $botoes[0].Bottom }
+    }.GetNewClosure()
+    $sm = & $segmentos 'Ao encontrar uma versão nova' @(@('Perguntar', 'Perguntar'), @('Automatico', 'Automático'), @('Desligado', 'Desligado')) $cfg.Modo $y
+    $explica = New-Rotulo ' ' (D 16) ($sm.Fim + (D 6)) $larg 8.75 'Regular' $Cor.Suave
+    $ctrls.Add($explica)
+    $altExp = 0
+    foreach ($m in @('Perguntar', 'Automatico', 'Desligado')) { Set-TextoRotulo $explica (Get-TextoModoAtualizacao $m) $larg; $altExp = [math]::Max($altExp, $explica.Height) }
+    $explica.Height = $altExp; $explica.Text = Get-TextoModoAtualizacao $cfg.Modo
+    $si = & $segmentos 'Verificar a cada' @(@('0.0333', '2 min'), @('0.25', '15 min'), @('1', '1 hora'), @('6', '6 horas')) ([string]$cfg.IntervaloHoras) ($explica.Bottom + (D 16))
+
+    $quando = if ($cfg.UltimaVerificacao) { try { ([datetime]$cfg.UltimaVerificacao).ToString('dd/MM/yyyy HH:mm') } catch { '—' } } else { 'nunca' }
+    $pend = Get-AtualizacaoPendenteSegura
+    $txtEstado = "Última verificação: $quando" + $(if ($cfg.UltimoResultado) { " · $($cfg.UltimoResultado)" } else { '' }) +
+                 $(if ($pend) { "`r`nVersão $($pend.Versao) baixada e pronta: será instalada na próxima inicialização do Windows." } else { '' }) +
+                 $(if ($cfg.VersaoPulada) { "`r`nVersão pulada: $($cfg.VersaoPulada)." } else { '' })
+    $estado = New-Rotulo $txtEstado (D 16) ($si.Fim + (D 18)) $larg 9 'Regular' $Cor.Texto
+    $ctrls.Add($estado)
+    $y = $estado.Bottom + (D 20)
+    $terco = [int](($larg - (D 20)) / 3)
+    $bVerif = New-Botao 'Verificar agora' (D 16) $y $terco
+    $bInst = New-Botao 'Instalar agora' ((D 16) + $terco + (D 10)) $y $terco
+    $bInst.Enabled = [bool]$pend
+    $bSalvar = New-Botao 'Salvar' ((D 16) + 2 * ($terco + (D 10))) $y $terco -Primario
+    $ctrls.Add($bVerif); $ctrls.Add($bInst); $ctrls.Add($bSalvar)
+
+    Limpar-PainelConteudo $Painel
+    $Painel.Controls.AddRange($ctrls.ToArray())
+
+    $script:DlgCfgAtu = @{ Canal = $cCanal; Modo = $sm.Grupo; Intervalo = $si.Grupo; Estado = $estado; Explica = $explica; Larg = $larg; Verif = $bVerif; Timer = $null; Resultado = $null }
+    $script:DlgCfgAtu.Explicar = { $k = $script:DlgCfgAtu; $k.Explica.Text = Get-TextoModoAtualizacao $k.Modo.Valor }
+    $salvar = {
+        $k = $script:DlgCfgAtu
+        $canal = $k.Canal.Caixa.Text.Trim().Trim('"')
+        Set-ConfigAtualizacao @{ Canal = $canal; Modo = $k.Modo.Valor; IntervaloHoras = $k.Intervalo.Valor }
+        Write-Log "Atualização: configuração salva (modo=$($k.Modo.Valor), a cada $($k.Intervalo.Valor) h, canal=$(if ($canal) { $canal } else { 'nenhum' }))"
+        [void](Send-SinalBandeja 'Atualizar')
+    }
+    $script:DlgCfgAtu.Salvar = $salvar
+    $bPasta.add_Click({
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = 'Pasta do canal de atualização (onde ficam o ultima.json e o .zip)'
+        if ($dlg.ShowDialog() -eq 'OK') { $script:DlgCfgAtu.Canal.Caixa.Text = $dlg.SelectedPath }
+    })
+    $bSalvar.add_Click({ & $script:DlgCfgAtu.Salvar; Set-MensagemHub 'Atualizações: configuração salva.' $Cor.Ok })
+    $bInst.add_Click({ & $script:DlgCfgAtu.Salvar; $this.FindForm().Close(); Invoke-InstalarAtualizacaoAgora 'Painel' })
+    $timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 400
+    $script:DlgCfgAtu.Timer = $timer
+    $timer.add_Tick({
+        $k = $script:DlgCfgAtu
+        $r = Complete-VerificacaoAtualizacao
+        if ($null -eq $r) { return }
+        $this.Stop()
+        $k.Verif.Enabled = $true; $k.Verif.Text = 'Verificar agora'
+        if ($r.Estado -eq 'Nova') { $k.Resultado = $r; $k.Verif.FindForm().Close(); return }
+        $k.Estado.ForeColor = $(if ($r.Estado -eq 'Erro') { $Cor.Erro } else { $Cor.Ok })
+        Set-TextoRotulo $k.Estado $(if ($r.Estado -eq 'Erro') { "Não foi possível consultar o canal: $($r.Mensagem)" } else { $r.Mensagem }) $k.Larg
+    })
+    $bVerif.add_Click({
+        $k = $script:DlgCfgAtu
+        & $k.Salvar
+        $e = Invoke-VerificacaoAtualizacao -Manual -Origem 'Painel'
+        if ($e -and $e.Erro) { $k.Estado.ForeColor = $Cor.Alerta; Set-TextoRotulo $k.Estado $e.Erro $k.Larg; return }
+        $k.Verif.Enabled = $false; $k.Verif.Text = 'Verificando…'
+        $k.Estado.ForeColor = $Cor.Texto; Set-TextoRotulo $k.Estado 'Consultando o canal…' $k.Larg
+        $k.Timer.Start()
+    })
+    $script:ConfigAoSair = { if ($script:DlgCfgAtu -and $script:DlgCfgAtu.Timer) { $script:DlgCfgAtu.Timer.Stop(); $script:DlgCfgAtu.Timer.Dispose() } }
+}
+
+function Invoke-PainelConfigCofre($Painel) {
+    # 3.19.0: antes era só um resumo + botão "Abrir" que chamava Show-ProtecaoCofre numa janela à parte.
+    $cfg = Get-ConfigCofre
+    $larg = Get-LargConfig $Painel
+    $ctrls = [System.Collections.Generic.List[object]]::new()
+    $t = New-Rotulo 'Proteção do cofre' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $d = New-Rotulo 'Defina o que é pedido antes de revelar, copiar, exportar ou guardar senhas. As senhas continuam sempre criptografadas pelo Windows.' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
+    $ctrls.Add($t); $ctrls.Add($d)
+    $y = $d.Bottom + (D 14)
+    $opcoes = @(
+        @{ Modo = 'Windows'; T = 'Somente o Windows';  D = 'Sem pedir nada. Protege contra outros usuários e outros computadores.' }
+        @{ Modo = 'Hello';   T = 'Windows Hello';      D = 'Pede PIN, digital ou rosto antes de revelar ou copiar. Prático; é uma barreira de presença sobre a proteção do Windows.' }
+        @{ Modo = 'Mestra';  T = 'Senha mestra';       D = 'Cifra cada senha também com uma chave derivada da senha mestra. Mais forte: nem um programa rodando com o seu usuário consegue ler. Gera um código de recuperação para o caso de esquecer a senha ou trocar de máquina.' }
+    )
+    $toggles = @()
+    foreach ($o in $opcoes) {
+        $tg = New-Object SenhaAD.Toggle
+        $tg.Text = $o.T; $tg.Tag = $o.Modo; $tg.Checked = ($cfg.Modo -eq $o.Modo)
+        $tg.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold); $tg.ForeColor = $Cor.Titulo
+        $tg.Location = New-Object System.Drawing.Point((D 16), $y); $tg.Size = New-Object System.Drawing.Size($larg, (D 28))
+        $ctrls.Add($tg); $toggles += $tg
+        $dsc = New-Rotulo $o.D ((D 16) + (D 46)) ($tg.Bottom) ($larg - (D 46)) 8.75 'Regular' $Cor.Suave
+        $ctrls.Add($dsc)
+        $y = $dsc.Bottom + (D 10)
+    }
+    $rot = New-Rotulo 'Bloquear automaticamente após (minutos)' (D 16) ($y + (D 8)) ($larg - (D 126)) 9.75 'Regular' $Cor.Texto
+    $ctrls.Add($rot)
+    $passo = New-Passo 1 60 $cfg.BloqueioMin ((D 16) + $larg - (D 116)) ($y + (D 2))
+    $ctrls.Add($passo)
+    $y = $passo.Bottom + (D 10)
+    $rot2 = New-Rotulo 'Lembrar a senha mestra entre aberturas (horas)' (D 16) ($y + (D 8)) ($larg - (D 126)) 9.75 'Regular' $Cor.Texto
+    $ctrls.Add($rot2)
+    $passoLembrar = New-Passo 0 24 $cfg.LembrarHoras ((D 16) + $larg - (D 116)) ($y + (D 2))
+    $ctrls.Add($passoLembrar)
+    $y = $passoLembrar.Bottom + (D 6)
+    $obs = New-Rotulo 'O cofre se bloqueia na hora quando você bloqueia o Windows (Win+L) ou minimiza o programa; fechar e reabrir o painel não pede a senha de novo dentro do tempo acima (0 = sempre pedir).' (D 16) $y $larg 8.75 'Regular' $Cor.Suave
+    $ctrls.Add($obs)
+    $y = $obs.Bottom + (D 14)
+    if ($cfg.Modo -eq 'Mestra') {
+        $meiaT = [int](($larg - (D 8)) / 2)
+        $bTrocar = New-Botao 'Trocar a senha mestra' (D 16) $y $meiaT
+        $bTrocar.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; if (Set-ModoCofre 'Mestra' -TrocarMestra) { [void](Show-Confirmacao 'Senha mestra' 'Senha mestra trocada.' 0 'OK' -SemCancelar) }; $fm.TopMost = $true; $fm.Activate() })
+        $ctrls.Add($bTrocar)
+        $bEsqueci = New-Botao 'Esqueci a senha mestra' ((D 16) + $meiaT + (D 8)) $y $meiaT
+        $bEsqueci.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; Show-RecuperarSenhaMestra; $fm.Close() })
+        $ctrls.Add($bEsqueci)
+        $y = $bTrocar.Bottom + (D 10)
+    }
+    $bSalvar = New-Botao 'Salvar' (D 16) $y $larg -Primario
+    $ctrls.Add($bSalvar)
+
+    Limpar-PainelConteudo $Painel
+    $Painel.Controls.AddRange($ctrls.ToArray())
+
+    $script:Prot = @{ Toggles = $toggles; Passo = $passo; PassoLembrar = $passoLembrar; Mudando = $false }
+    foreach ($tg in $toggles) {
+        $tg.add_CheckedChanged({
+            $pr = $script:Prot
+            if (-not $pr -or $pr.Mudando) { return }
+            $pr.Mudando = $true
+            if ($this.Checked) { foreach ($o in $pr.Toggles) { if ($o -ne $this) { $o.Checked = $false } } }
+            elseif (-not ($pr.Toggles | Where-Object { $_.Checked })) { $this.Checked = $true }
+            $pr.Mudando = $false
+        })
+    }
+    $bSalvar.add_Click({
+        $pr = $script:Prot
+        $novo = ($pr.Toggles | Where-Object { $_.Checked } | Select-Object -First 1).Tag
+        $fm = $this.FindForm()
+        Save-ConfigCofre @{ BloqueioMin = [int]$pr.Passo.Tag.Valor; LembrarHoras = [int]$pr.PassoLembrar.Tag.Valor }
+        if ([int]$pr.PassoLembrar.Tag.Valor -le 0) { Clear-CacheChaveCofre }
+        $fm.TopMost = $false
+        if (Set-ModoCofre $novo) { Update-TabelaHub -Forcar; Set-MensagemHub 'Proteção do cofre salva.' $Cor.Ok; Invoke-PainelConfigCofre $Painel }
+        $fm.TopMost = $true
+    }.GetNewClosure())
+    $script:ConfigAoSair = { $script:Prot = $null }
+}
+
+function Invoke-PainelConfigColunas($Painel) {
+    # 3.19.0: antes era só um resumo + botão "Abrir" que mostrava o menu de clique direito das colunas.
+    $h = $script:Hub; $g = $h.Grade
+    $larg = Get-LargConfig $Painel
+    $ctrls = [System.Collections.Generic.List[object]]::new()
+    $t = New-Rotulo 'Colunas da tabela' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $d = New-Rotulo 'Escolha quais colunas aparecem na lista de contas.' (D 16) ($t.Bottom + (D 8)) $larg 9.5 'Regular' $Cor.Texto
+    $ctrls.Add($t); $ctrls.Add($d)
+    $y = $d.Bottom + (D 14)
+    foreach ($col in @($g.Columns | Sort-Object DisplayIndex)) {
+        if ($col.Name -in $ColunasFixas) { continue }
+        $tg = New-Object SenhaAD.Toggle
+        $tg.Text = $col.HeaderText; $tg.Tag = $col.Name; $tg.Checked = [bool]$h.ColunasUsuario[$col.Name]
+        $tg.Location = New-Object System.Drawing.Point((D 16), $y); $tg.Size = New-Object System.Drawing.Size($larg, (D 28))
+        $tg.add_CheckedChanged({ $script:Hub.ColunasUsuario[$this.Tag] = $this.Checked; Update-LayoutHub; Save-ConfigColunas })
+        $ctrls.Add($tg)
+        $y += D 32
+    }
+    $y += D 10
+    $bPadrao = New-Botao 'Restaurar colunas padrão' (D 16) $y $larg
+    $bPadrao.add_Click({ Restore-ColunasHub -Padrao; Update-LayoutHub; Set-MensagemHub 'Colunas restauradas ao padrão.' $Cor.Ok; Invoke-PainelConfigColunas $Painel }.GetNewClosure())
+    $ctrls.Add($bPadrao)
+
+    Limpar-PainelConteudo $Painel
+    $Painel.Controls.AddRange($ctrls.ToArray())
+}
+
+function Invoke-PainelConfigRsat($Painel) {
+    # 3.19.0: antes era só um resumo + botão "Abrir" que chamava Show-InstalarRsat numa janela à parte.
+    $larg = Get-LargConfig $Painel
+    $ctrls = [System.Collections.Generic.List[object]]::new()
+    $instalado = Test-RsatInstalado
+    $emAndamento = [bool]($script:RsatInst -and -not $script:RsatInst.Fim)
+    $t = New-Rotulo 'RSAT' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
+    $sub = New-Rotulo 'Ferramentas de Administração de Servidor Remoto (Active Directory)' (D 16) ($t.Bottom + (D 4)) $larg 9 'Regular' $Cor.Suave
+    $txt = New-Rotulo ("O Senha AD funciona sem o RSAT, pelo modo nativo do Windows (.NET). Com o RSAT, ele usa os mesmos comandos do seu método manual (Get-ADUser e Set-ADAccountPassword).`r`n`r`n" +
+                       "A instalação é um recurso do Windows: precisa de permissão de administrador (o Windows vai perguntar), baixa os arquivos pelo Windows Update e costuma levar de 5 a 20 minutos.") `
+                      (D 16) ($sub.Bottom + (D 10)) $larg 9.5 'Regular' $Cor.Texto
+    $ctrls.Add($t); $ctrls.Add($sub); $ctrls.Add($txt)
+    $y = $txt.Bottom + (D 16)
+
+    $barra = New-Object System.Windows.Forms.ProgressBar
+    $barra.Style = 'Marquee'; $barra.MarqueeAnimationSpeed = 30
+    $barra.Location = New-Object System.Drawing.Point((D 16), $y); $barra.Size = New-Object System.Drawing.Size($larg, (D 8))
+    $barra.Visible = $emAndamento
+    $ctrls.Add($barra)
+    $estado = New-Rotulo ' ' (D 16) ($y + (D 16)) $larg 9 'Regular' $Cor.Suave
+    $estado.Visible = $emAndamento -or $instalado
+    if ($instalado) { $estado.ForeColor = $Cor.Ok; $estado.Text = 'RSAT já está instalado.' }
+    $ctrls.Add($estado)
+    $yb = if ($emAndamento -or $instalado) { $estado.Bottom + (D 16) } else { $y }
+
+    $bAcao = New-Botao $(if ($instalado) { 'Instalado' } elseif ($emAndamento) { 'Instalando…' } else { 'Instalar (administrador)' }) (D 16) $yb $larg -Primario
+    $bAcao.Enabled = (-not $instalado -and -not $emAndamento)
+    $ctrls.Add($bAcao)
+
+    Limpar-PainelConteudo $Painel
+    $Painel.Controls.AddRange($ctrls.ToArray())
+
+    $script:ConfigRsat = @{ Barra = $barra; Estado = $estado; Botao = $bAcao; Larg = $larg; Painel = $Painel }
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 1000
+    $script:ConfigRsat.Timer = $timer
+    $timer.add_Tick({
+        $k = $script:ConfigRsat
+        $and = Get-AndamentoRsat
+        if (-not $and) { return }
+        $min = [int][math]::Floor($and.Tempo.TotalMinutes); $seg = $and.Tempo.Seconds
+        Set-TextoRotulo $k.Estado ('{0}  ·  {1}:{2:00}' -f $and.Linha, $min, $seg) $k.Larg
+        if (-not $and.Fim) { return }
+        $this.Stop()
+        $t = Complete-InstalacaoRsat
+        if (-not $t) { $t = Get-TextoResultadoRsat ([int]$and.Codigo) $and.Linha }
+        $k.Barra.Visible = $false
+        Set-TextoRotulo $k.Estado $t[2] $k.Larg
+        $k.Estado.ForeColor = $(if ($and.Codigo -eq 0) { $Cor.Ok } else { $Cor.Texto })
+        $k.Botao.Text = 'Fechar aviso'; $k.Botao.Enabled = $true; $k.Botao.Tag = 'Fim'
+    })
+    $bAcao.add_Click({
+        $k = $script:ConfigRsat
+        if ($this.Tag -eq 'Fim') { Invoke-PainelConfigRsat $k.Painel; return }
+        $this.Enabled = $false; $this.Text = 'Aguardando permissão...'
+        if (-not (Start-InstalacaoRsat)) {
+            $this.Enabled = $true; $this.Text = 'Tentar de novo'
+            $k.Estado.Visible = $true; $k.Estado.ForeColor = $Cor.Alerta
+            Set-TextoRotulo $k.Estado 'A permissão de administrador foi negada ou cancelada. Sem ela o Windows não instala o RSAT; se você não tem acesso de administrador, peça à TI.' $k.Larg
+            return
+        }
+        $this.Text = 'Instalando…'
+        $k.Barra.Visible = $true; $k.Estado.Visible = $true; $k.Estado.ForeColor = $Cor.Suave
+        Set-TextoRotulo $k.Estado 'Iniciando...' $k.Larg
+        $k.Timer.Start()
+    }.GetNewClosure())
+    $script:ConfigAoSair = {
+        if ($script:ConfigRsat -and $script:ConfigRsat.Timer) {
+            $script:ConfigRsat.Timer.Stop(); $script:ConfigRsat.Timer.Dispose()
+            # continua instalando em segundo plano: o painel principal acompanha e avisa no fim (igual ao fluxo antigo)
+            if ($script:RsatInst -and -not $script:RsatInst.Fim -and $script:Hub -and $script:Hub.TimerRsat) {
+                Set-MensagemHub 'Instalando o RSAT em segundo plano. Você será avisado ao terminar.' $Cor.Texto
+                $script:Hub.TimerRsat.Start()
+            }
+        }
+        $script:ConfigRsat = $null
+    }
+}
+
 function Invoke-PainelConfigFerramentas($Painel) {
     # 3.18.0: as mesmas ações do menu ⋯ "Mais", também aqui dentro (o menu ⋯ continua existindo como estava).
-    $larg = $Painel.Width - (D 32)
+    $larg = Get-LargConfig $Painel
     $t = New-Rotulo 'Ferramentas' (D 16) (D 16) $larg 11 'Bold' $Cor.Titulo
     $y = $t.Bottom + (D 14)
     $ctrls = [System.Collections.Generic.List[object]]::new(); $ctrls.Add($t)
@@ -6697,22 +7110,23 @@ function Invoke-PainelConfigFerramentas($Painel) {
         try { $ic = New-Object System.Windows.Forms.PictureBox; $ic.BackColor = $Cor.Cartao; $ic.Size = New-Object System.Drawing.Size((D 18), (D 18)); $ic.Location = New-Object System.Drawing.Point((D 16), $y); $ic.Image = [SenhaAD.Kit]::IconeCampo($it.Nome, (D 18), $Cor.Suave); $ctrls.Add($ic) } catch { }
         $largBotao = D 110
         $rot = New-Rotulo $it.Texto (D 42) ($y + (D 1)) ($larg - (D 26) - $largBotao - (D 10)) 9.75 'Regular' $Cor.Texto
-        $b = New-Botao $it.Botao ($larg - $largBotao + (D 16)) ($y - (D 6)) $largBotao
+        $b = New-Botao $it.Botao ((D 16) + $larg - $largBotao) ($y - (D 6)) $largBotao
         $b.Height = D 30
         $b.add_Click({ $fm = $this.FindForm(); $fm.TopMost = $false; & $it.Acao; $fm.TopMost = $true; $fm.Activate() }.GetNewClosure())
         $ctrls.Add($rot); $ctrls.Add($b)
         $y += D 38
     }
+    Limpar-PainelConteudo $Painel
     $Painel.Controls.AddRange($ctrls.ToArray())
 }
 
 function Show-MenuConfiguracoes {
     <#
-      3.18.0: janela de Configurações reescrita para ficar parecida com a tela de Configurações do Teams: barra
-      lateral de categorias + conteúdo ao lado, na MESMA janela (sem abrir uma janela nova a cada clique). Sons e
-      Etiquetas ganharam categoria própria com conteúdo de verdade embutido aqui; Notificações, Atualizações,
-      Proteção do cofre, Colunas e RSAT continuam abrindo a tela já existente e testada (um botão leva até elas —
-      só a navegação mudou, não aquelas telas). Ferramentas reúne as mesmas ações do menu ⋯, que continua existindo.
+      3.19.0: remap completo — cada categoria mostra seu conteúdo de verdade diretamente na aba (sem nenhum botão
+      "Abrir" chamando uma janela à parte); a navegação entre categorias chama $script:ConfigAoSair da anterior
+      (pára timers que ficaram rodando, ex.: verificação de atualização ou instalação do RSAT) antes de montar a
+      próxima. Margem de cada painel reservada para a barra de rolagem (Get-LargConfig), corrigindo o corte que
+      aparecia quando a lista de uma categoria ficava alta o bastante para precisar rolar.
     #>
     $W = D 760; $H = D 560; $P = D 20; $LargSide = D 190
     $f = New-Object SenhaAD.DarkForm
@@ -6726,7 +7140,7 @@ function Show-MenuConfiguracoes {
     $painelSide = New-Object SenhaAD.RoundPanel
     $painelSide.Radius = D 10; $painelSide.Fill = $Cor.Cartao; $painelSide.BackColor = $Cor.Cartao
     $painelSide.Location = New-Object System.Drawing.Point($P, $yTopo)
-    $painelSide.Size = New-Object System.Drawing.Size($LargSide, ($H - $yTopo - $P - (D 46)))
+    $painelSide.Size = New-Object System.Drawing.Size($LargSide, ($H - $yTopo - $P))
     $f.Controls.Add($painelSide)
 
     $painelConteudo = New-Object SenhaAD.RoundPanel
@@ -6740,11 +7154,10 @@ function Show-MenuConfiguracoes {
         @{ Chave = 'notificacoes'; Nome = 'sino';       Texto = 'Notificações';            Builder = ${function:Invoke-PainelConfigNotificacoes} }
         @{ Chave = 'sons';         Nome = 'som';        Texto = 'Sons';                     Builder = ${function:Invoke-PainelConfigSons} }
         @{ Chave = 'etiquetas';    Nome = 'etiqueta';    Texto = 'Etiquetas';                Builder = ${function:Invoke-PainelConfigEtiquetas} }
-        @{ Chave = 'atualizacoes'; Nome = 'atualizar';  Texto = 'Atualizações automáticas'; Builder = { param($pn) New-ResumoAcaoConfig $pn 'Atualizações automáticas' 'Canal de atualização, frequência de verificação e instalação automática de novas versões.' 'Abrir' { Show-ConfigAtualizacao; Update-BotaoAtualizar } } }
-        @{ Chave = 'cofre';        Nome = 'senha';      Texto = 'Proteção do cofre';        Builder = { param($pn) New-ResumoAcaoConfig $pn 'Proteção do cofre' 'Modo de proteção das senhas guardadas (Windows, Hello ou senha mestra) e o kit de recuperação.' 'Abrir' { [void](Show-ProtecaoCofre); Update-TabelaHub -Forcar } } }
-        @{ Chave = 'colunas';      Nome = 'terminal';   Texto = 'Colunas da tabela';        Builder = { param($pn) New-ResumoAcaoConfig $pn 'Colunas da tabela' 'Escolha quais colunas aparecem na lista de contas.' 'Abrir' { Show-MenuColunas } } }
-        @{ Chave = 'rsat';         Nome = 'ferramenta'; Texto = 'RSAT'
-          Builder = { param($pn) New-ResumoAcaoConfig $pn 'RSAT' 'Ferramentas de administração remota do AD, usadas quando disponíveis para consultas mais completas.' $(if ($script:RsatInst -and -not $script:RsatInst.Fim) { 'Instalando…' } elseif (Test-RsatInstalado) { 'Já instalado' } else { 'Instalar' }) { if (-not (Test-RsatInstalado)) { Show-InstalarRsat } } } }
+        @{ Chave = 'atualizacoes'; Nome = 'atualizar';  Texto = 'Atualizações automáticas'; Builder = ${function:Invoke-PainelConfigAtualizacoes} }
+        @{ Chave = 'cofre';        Nome = 'senha';      Texto = 'Proteção do cofre';        Builder = ${function:Invoke-PainelConfigCofre} }
+        @{ Chave = 'colunas';      Nome = 'terminal';   Texto = 'Colunas da tabela';        Builder = ${function:Invoke-PainelConfigColunas} }
+        @{ Chave = 'rsat';         Nome = 'ferramenta'; Texto = 'RSAT';                     Builder = ${function:Invoke-PainelConfigRsat} }
         @{ Chave = 'ferramentas';  Nome = 'mais';       Texto = 'Ferramentas';              Builder = ${function:Invoke-PainelConfigFerramentas} }
     )
     $linhas = @{}
@@ -6770,16 +7183,22 @@ function Show-MenuConfiguracoes {
     }
     $script:ConfigLinhas = $linhas
     $script:ConfigPainelConteudo = $painelConteudo
-
-    $leg = New-Rotulo 'As ações do menu ⋯ "Mais" também estão em Ferramentas, aqui ao lado.' $P ($painelSide.Bottom + (D 10)) ($W - 2 * $P) 8.25 'Regular' $Cor.Suave
-    $f.Controls.Add($leg)
+    $script:ConfigAoSair = $null
 
     Set-Centro $f
     $f.add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $this.Close() } })
     $f.add_Shown({ $this.Activate(); Select-CategoriaConfig $script:ConfigLinhas['notificacoes'] })
     [void]$f.ShowDialog()
-    $script:ConfigLinhas = $null; $script:ConfigPainelConteudo = $null
+    $resAtu = if ($script:DlgCfgAtu) { $script:DlgCfgAtu.Resultado } else { $null }
+    if ($script:ConfigAoSair) { try { & $script:ConfigAoSair } catch { } }
+    $script:ConfigAoSair = $null; $script:ConfigLinhas = $null; $script:ConfigPainelConteudo = $null; $script:DlgCfgAtu = $null
     $f.Dispose()
+    # desdobramento fora da janela de Configurações: versão nova encontrada enquanto a aba de Atualizações estava aberta
+    if ($resAtu -and $resAtu.Estado -eq 'Nova') {
+        $escolha = Show-AtualizacaoDisponivel $resAtu.Manifesto $resAtu.Canal 'Painel'
+        if ($escolha -eq 'Agora') { Invoke-InstalarAtualizacaoAgora 'Painel' }
+        elseif ($escolha -eq 'Inicializacao' -and $script:Hub) { Set-MensagemHub "Versão $($resAtu.Manifesto.Versao) baixada: será instalada na próxima inicialização do Windows." $Cor.Ok }
+    }
 }
 
 function Show-MenuFerramentas {
