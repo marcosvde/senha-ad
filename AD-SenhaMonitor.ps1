@@ -37,11 +37,14 @@ param(
     [switch]$PedirSenha      # Iniciar: ignora a senha guardada e pede na janela própria (senha recusada pelo AD)
 )
 
-$VersaoApp = '3.14.3'
+$VersaoApp = '3.14.4'
 
 # Notas de versão (mais recente primeiro). Toda versão nova acrescenta a sua entrada aqui;
 # o painel mostra as novidades sozinho na primeira abertura depois de uma atualização.
 $NotasVersao = [ordered]@{
+    '3.14.4' = @(
+        'Correção: o monitor não iniciava ("O Windows recusou todas as formas de abrir a sessão de rede", erros 1348/1367) em estações com Credential Guard / Entra ID. Nessas máquinas o Windows só aceita a sessão só de rede com o usuário no formato usuario@dominio (UPN) e domínio nulo; essa forma agora é tentada primeiro e fica guardada para a conta.'
+    )
     '3.14.3' = @(
         'Correção: o erro "A logon request contained an invalid logon type value" (1367) interrompia as tentativas na conta elcorp.group. Agora qualquer recusa passa para a próxima forma, e há duas formas novas: domínio nulo (exatamente como o runas /netonly /user:usuario faz) e domínio junto do usuário (dominio\usuario). A que funcionar fica guardada para a conta.',
         'Diagnóstico: o log registra cada forma tentada (usuário, domínio e código de erro), e a mensagem final lista todas as tentativas.'
@@ -4984,6 +4987,9 @@ function Start-SessaoRede($C, [System.Security.SecureString]$Senha, [string]$App
     if ($usuario -match '^([^\\]+)\\(.+)$') { [void]$formas.Add(@{ Nome = 'DOMINIO\usuario'; U = $Matches[2]; D = $Matches[1] }) }
     elseif ($usuario -match '@') { [void]$formas.Add(@{ Nome = 'UPN'; U = $usuario; D = $null }) }
     else {
+        # 3.14.4: com Credential Guard/Entra ID o seclogon recusa usuario+dominio (1348) e dominio nulo (1367),
+        # mas aceita o UPN implícito usuario@dominio.dns com domínio nulo; por isso é a primeira forma.
+        if ($dominio -match '\.') { [void]$formas.Add(@{ Nome = 'UPN'; U = "$usuario@$dominio"; D = $null }) }
         if ($dominio -and $dominio -ne '.') { [void]$formas.Add(@{ Nome = 'Dominio'; U = $usuario; D = $dominio }) }
         [void]$formas.Add(@{ Nome = 'Nulo'; U = $usuario; D = $null })                          # = runas /netonly /user:usuario (domínio NULO, não vazio)
         if ($dominio -match '\.') { [void]$formas.Add(@{ Nome = 'NetBIOS'; U = $usuario; D = ($dominio -split '\.')[0].ToUpper() }) }
